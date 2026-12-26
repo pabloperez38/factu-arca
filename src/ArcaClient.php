@@ -526,7 +526,7 @@ final class ArcaClient
 
     private function readReservation(string $key): ?array
     {
-        $encrypted = Cache::store($this->config['cache_store'] ?? null)->get($key);
+        $encrypted = $this->cacheRepository()->get($key);
         if (! is_string($encrypted)) {
             return null;
         }
@@ -537,7 +537,7 @@ final class ArcaClient
 
     private function writeReservation(string $key, array $record): void
     {
-        Cache::store($this->config['cache_store'] ?? null)->forever(
+        $this->cacheRepository()->forever(
             $key,
             Crypt::encryptString(json_encode($record, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)),
         );
@@ -652,7 +652,7 @@ final class ArcaClient
             $record['salesPoint'],
             $record['voucherType'],
         ]));
-        $cache = Cache::store($this->config['cache_store'] ?? null);
+        $cache = $this->cacheRepository();
 
         return $cache->lock($sequenceLock, 300)->block(30, function () use ($cache, $reservationKey, $options): array {
             return $cache->lock($reservationKey.':lock', 300)->block(30, function () use ($reservationKey, $options): array {
