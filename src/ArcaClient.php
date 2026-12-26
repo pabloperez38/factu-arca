@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace LaPyme\Facturas;
 
-use Illuminate\Support\Facades\Cache;
+use Illuminate\Cache\DatabaseStore;
+use Illuminate\Cache\Repository as CacheRepository;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Crypt;
 use LaPyme\Facturas\Exceptions\ArcaConfigurationException;
 use LaPyme\Facturas\Services\PadronService;
@@ -220,7 +222,7 @@ final class ArcaClient
             $prepared['voucherType'],
         ]));
         $sequencePendingKey = $sequenceLock.':pending';
-        $cache = Cache::store($this->config['cache_store'] ?? null);
+        $cache = $this->cacheRepository();
         $lockSeconds = max(300, ((int) ($this->config['timeout'] ?? 30) * 3) + 120);
 
         return $cache->lock($sequenceLock, $lockSeconds)->block(30, function () use ($prepared, $options, $idempotencyKey, $sourceInput, $cache, $lockSeconds, $sequencePendingKey): array {
@@ -472,19 +474,19 @@ final class ArcaClient
 
     private function readSequencePending(string $key): ?string
     {
-        $encrypted = Cache::store($this->config['cache_store'] ?? null)->get($key);
+        $encrypted = $this->cacheRepository()->get($key);
         return is_string($encrypted) ? Crypt::decryptString($encrypted) : null;
     }
 
     private function writeSequencePending(string $key, string $reservationKey): void
     {
-        Cache::store($this->config['cache_store'] ?? null)->forever($key, Crypt::encryptString($reservationKey));
+        $this->cacheRepository()->forever($key, Crypt::encryptString($reservationKey));
     }
 
     private function clearSequencePending(string $key, string $reservationKey): void
     {
         if ($this->readSequencePending($key) === $reservationKey) {
-            Cache::store($this->config['cache_store'] ?? null)->forget($key);
+            $this->cacheRepository()->forget($key);
         }
     }
 
@@ -1386,24 +1388,57 @@ final class ArcaClient
      * Invoice reservations must survive worker restarts and coordinate every
      * application instance. File/array/memcached stores are not accepted.
      */
-    private function assertSafeReservationStore(): void
+    /**
+     * Build a database cache repository directly on the active tenant connection.
+     * This deliberately bypasses Laravel's global cache store configuration so
+     * long-lived workers cannot leak one tenant's cache connection into another.
+     */
+    private function cacheRepository(): CacheRepository
     {
-        $storeName = $this->config['cache_store'] ?? config('cache.default');
-        if (! is_string($storeName) || $storeName === '') {
-            throw new ArcaConfigurationException('Configurá un cache store persistente y compartido (redis o database) para emitir comprobantes.');
+        $connection = (string) ($this->config['cache_connection'] ?? 'tenant');
+        $table = (string) ($this->config['cache_table'] ?? 'cache');
+        $lockTable = (string) ($this->config['cache_lock_table'] ?? 'cache_locks');
+
+        if ($connection === '' || $table === '' || $lockTable === '') {
+            throw new ArcaConfigurationException('La conexión y las tablas de cache tenant deben estar configuradas.');
         }
 
-        $driver = config("cache.stores.{$storeName}.driver");
-        if (! in_array($driver, ['redis', 'database'], true)) {
+        return new CacheRepository(new DatabaseStore(
+            DB::connection($connection),
+            $table,
+            (string) ($this->config['cache_prefix'] ?? ''),
+            $lockTable,
+        ));
+    }
+
+    private function assertSafeReservationStore(): void
+    {
+        if (($this->config['cache_store'] ?? 'database') !== 'database') {
             throw new ArcaConfigurationException(
-                'El cache de emisión debe usar Redis o Database compartido. Los stores array, file y memcached no garantizan reservas seguras.'
+                'La emisión multitenant requiere cache_store=database sobre la conexión tenant activa. No se admite Redis ni cache global.'
             );
         }
 
-        $store = Cache::store($storeName)->getStore();
-        if (! $store instanceof \Illuminate\Contracts\Cache\LockProvider) {
+        $connection = (string) ($this->config['cache_connection'] ?? 'tenant');
+        try {
+            $database = DB::connection($connection);
+            $store = new DatabaseStore(
+                $database,
+                (string) ($this->config['cache_table'] ?? 'cache'),
+                (string) ($this->config['cache_prefix'] ?? ''),
+                (string) ($this->config['cache_lock_table'] ?? 'cache_locks'),
+            );
+            if (! $store instanceof \Illuminate\Contracts\Cache\LockProvider) {
+                throw new ArcaConfigurationException('El cache de la base tenant no ofrece bloqueos atómicos.');
+            }
+            // Force connection resolution now, before any reservation or ARCA request.
+            $database->getPdo();
+        } catch (ArcaConfigurationException $exception) {
+            throw $exception;
+        } catch (\Throwable $exception) {
             throw new ArcaConfigurationException(
-                "El cache store [{$storeName}] no implementa bloqueos atómicos; no se puede emitir de forma segura."
+                "No se pudo abrir la conexión de cache tenant [{$connection}]. Verificá que el tenant esté inicializado y tenga las tablas cache y cache_locks.",
+                previous: $exception,
             );
         }
     }
