@@ -260,21 +260,20 @@ final class ArcaClient
                     return $record['outcome'];
                 }
 
+                // An existing reservation means an earlier attempt may have
+                // reached ARCA. Even a successful "not found" lookup is not
+                // proof that it is safe to send again: WSFE may be eventually
+                // consistent. Keep the sequence blocked for explicit recovery.
                 $reconciled = $this->reconcileReservation($record, $options);
-                if (($reconciled['kind'] ?? null) !== 'indeterminate'
-                    || ($reconciled['lookup']['kind'] ?? null) !== 'not_found') {
-                    if (in_array($reconciled['kind'] ?? null, ['authorized', 'rejected', 'conflict'], true)) {
-                        $record['state'] = $reconciled['kind'];
-                        $record['outcome'] = $reconciled;
-                        $this->writeReservation($reservationKey, $record);
-                        if ($reconciled['kind'] !== 'conflict') {
-                            $this->clearSequencePending($sequencePendingKey, $reservationKey);
-                        }
+                if (in_array($reconciled['kind'] ?? null, ['authorized', 'rejected', 'conflict'], true)) {
+                    $record['state'] = $reconciled['kind'];
+                    $record['outcome'] = $reconciled;
+                    $this->writeReservation($reservationKey, $record);
+                    if ($reconciled['kind'] !== 'conflict') {
+                        $this->clearSequencePending($sequencePendingKey, $reservationKey);
                     }
-                    return $reconciled;
                 }
-                $number = (int) $record['number'];
-                $prepared = $record['prepared'];
+                return $reconciled;
             } else {
                 $pendingReservationKey = $this->readSequencePending($sequencePendingKey);
                 if ($pendingReservationKey !== null) {
