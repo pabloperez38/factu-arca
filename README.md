@@ -70,7 +70,7 @@ $client = app(ArcaClientFactory::class)->forTenant(
     ],
     options: [
         'timeout' => 30,
-        'cache_store' => 'redis',
+        'cache_store' => 'redis', // Redis compartido entre todos los workers/instancias.
     ],
 );
 
@@ -79,11 +79,20 @@ $result = $client->issue($input, [
 ]);
 ```
 
-La fábrica no guarda clientes ni credenciales entre llamadas. El prefijo de
-cache incluye un hash del identificador del tenant y se aplica a tickets WSAA,
-reservas, secuencias y locks. Usá un cache compartido con soporte de locks para
-coordinar workers. No pases credenciales de un comercio a otro ni uses la
-facade global dentro de rutas o jobs multitenant.
+La fábrica no guarda clientes ni credenciales entre llamadas. Los certificados
+y claves privadas deben obtenerse desde la configuración fiscal almacenada en
+la base de datos del tenant activo y pasarse a la fábrica en cada resolución.
+No se guardan en el cache ni se comparten entre comercios.
+
+El prefijo de cache incluye un hash del identificador del tenant y se aplica a
+tickets WSAA, reservas, secuencias y locks. Para emitir, el SDK rechaza stores
+que no sean `redis` o `database` y verifica que implementen locks atómicos.
+El store debe ser compartido por todos los workers e instancias. Si usás
+`database`, configurá la conexión y tabla del cache en la base central, no en
+la base tenant; si usás Redis, configurá persistencia y una política que no
+evictúe las reservas. No limpies ni expires reservas mientras haya emisiones
+sin conciliar. No pases credenciales de un comercio a otro ni uses la facade
+global dentro de rutas o jobs multitenant.
 
 ## Generar clave y CSR
 
@@ -154,12 +163,14 @@ $result = Facturas::issue($input, ['idempotencyKey' => 'venta:'.$sale->id]);
 ```
 
 Las reservas y tickets WSAA se cifran con el encriptador de Laravel y se guardan
-en el cache store configurado. La emisión con clave toma un lock por secuencia,
-persiste el número antes del envío y concilia un reintento con `FECompConsultar`.
-Configurá un cache compartido con locks para coordinar varios workers; no limpies
-las reservas mientras haya emisiones sin conciliar. `recover($key)` consulta una
-reserva sin emitir de nuevo. Estas garantías cubren los procesos que comparten
-el mismo cache store.
+en el cache store configurado. Para emitir, solo se aceptan stores `redis` o
+`database` con locks atómicos. Deben ser compartidos por todos los workers e
+instancias; el cache `database` debe usar una conexión central. Redis debe tener
+persistencia y no debe expulsar estas claves. La emisión toma un lock por
+secuencia, persiste el número antes del envío y concilia un reintento con
+`FECompConsultar`. No limpies las reservas mientras haya emisiones sin
+conciliar. `recover($key)` consulta una reserva sin emitir de nuevo. Estas
+garantías cubren los procesos que comparten el mismo cache store.
 
 ## Notas de crédito y débito
 
