@@ -59,7 +59,7 @@ comercio:
 use LaPyme\\Facturas\\ArcaClientFactory;
 
 $client = app(ArcaClientFactory::class)->forTenant(
-    tenantId: (string) tenant('id'),
+    tenantId: (string) tenant()->getTenantKey(),
     credentials: [
         'tax_id' => $configuracionArca->cuit,
         'certificate' => $configuracionArca->certificado,
