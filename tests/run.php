@@ -14,6 +14,8 @@ require __DIR__.'/../src/ArcaClient.php';
 require __DIR__.'/../src/ArcaClientFactory.php';
 
 use LaPyme\Facturas\ArcaClient;
+use LaPyme\Facturas\ArcaClientFactory;
+use LaPyme\Facturas\Exceptions\ArcaConfigurationException;
 use LaPyme\Facturas\Services\WsaaAuthenticator;
 
 $config = [
