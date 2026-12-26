@@ -211,6 +211,8 @@ final class ArcaClient
             );
         }
 
+        $this->assertSafeReservationStore();
+
         $sequenceLock = ($this->config['cache_prefix'] ?? 'facturas:').'sequence:'.hash('sha256', implode('|', [
             $this->config['environment'],
             $this->config['tax_id'],
@@ -1377,6 +1379,33 @@ final class ArcaClient
             }
             return trim((string) ($error['Msg'] ?? $error['message'] ?? ''));
         }, $errors)));
+    }
+
+
+    /**
+     * Invoice reservations must survive worker restarts and coordinate every
+     * application instance. File/array/memcached stores are not accepted.
+     */
+    private function assertSafeReservationStore(): void
+    {
+        $storeName = $this->config['cache_store'] ?? config('cache.default');
+        if (! is_string($storeName) || $storeName === '') {
+            throw new ArcaConfigurationException('Configurá un cache store persistente y compartido (redis o database) para emitir comprobantes.');
+        }
+
+        $driver = config("cache.stores.{$storeName}.driver");
+        if (! in_array($driver, ['redis', 'database'], true)) {
+            throw new ArcaConfigurationException(
+                'El cache de emisión debe usar Redis o Database compartido. Los stores array, file y memcached no garantizan reservas seguras.'
+            );
+        }
+
+        $store = Cache::store($storeName)->getStore();
+        if (! $store instanceof \\Illuminate\\Contracts\\Cache\\LockProvider) {
+            throw new ArcaConfigurationException(
+                "El cache store [{$storeName}] no implementa bloqueos atómicos; no se puede emitir de forma segura."
+            );
+        }
     }
 
     private function validateConfig(): void
