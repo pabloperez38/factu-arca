@@ -29,6 +29,10 @@ final class ArcaClientFactory
 
         $base = (array) config('facturas', []);
         $config = array_replace($base, $options, $credentials);
+        $config['cache_store'] = 'database';
+        $config['cache_connection'] = $options['cache_connection'] ?? 'tenant';
+        $config['cache_table'] = $options['cache_table'] ?? 'cache';
+        $config['cache_lock_table'] = $options['cache_lock_table'] ?? 'cache_locks';
         $config['cache_prefix'] = 'facturas:tenant:'.hash('sha256', $tenantId).':';
 
         return new ArcaClient($config, new WsaaAuthenticator($config));
