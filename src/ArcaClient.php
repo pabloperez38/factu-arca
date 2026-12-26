@@ -251,7 +251,12 @@ final class ArcaClient
                 if (! hash_equals((string) ($record['fingerprint'] ?? ''), $fingerprint)) {
                     throw new \InvalidArgumentException('La idempotencyKey ya fue usada con datos fiscales distintos.');
                 }
-                if (in_array($record['state'] ?? null, ['authorized', 'rejected', 'conflict'], true)
+                if (($record['state'] ?? null) === 'not_sent') {
+                    // WSAA failed before FECAESolicitar was transmitted. Reuse
+                    // the same reserved number and idempotency key safely.
+                    $number = (int) $record['number'];
+                    $prepared = $record['prepared'];
+                } elseif (in_array($record['state'] ?? null, ['authorized', 'rejected', 'conflict'], true)
                     && is_array($record['outcome'] ?? null)) {
                     if ($record['state'] !== 'conflict') {
                         $this->clearSequencePending($sequencePendingKey, $reservationKey);
@@ -264,16 +269,20 @@ final class ArcaClient
                 // reached ARCA. Even a successful "not found" lookup is not
                 // proof that it is safe to send again: WSFE may be eventually
                 // consistent. Keep the sequence blocked for explicit recovery.
-                $reconciled = $this->reconcileReservation($record, $options);
-                if (in_array($reconciled['kind'] ?? null, ['authorized', 'rejected', 'conflict'], true)) {
-                    $record['state'] = $reconciled['kind'];
-                    $record['outcome'] = $reconciled;
-                    $this->writeReservation($reservationKey, $record);
-                    if ($reconciled['kind'] !== 'conflict') {
-                        $this->clearSequencePending($sequencePendingKey, $reservationKey);
+                if (($record['state'] ?? null) !== 'not_sent') {
+                    // Any previous attempt that may have reached WSFE is only
+                    // recoverable, never automatically re-issued.
+                    $reconciled = $this->reconcileReservation($record, $options);
+                    if (in_array($reconciled['kind'] ?? null, ['authorized', 'rejected', 'conflict'], true)) {
+                        $record['state'] = $reconciled['kind'];
+                        $record['outcome'] = $reconciled;
+                        $this->writeReservation($reservationKey, $record);
+                        if ($reconciled['kind'] !== 'conflict') {
+                            $this->clearSequencePending($sequencePendingKey, $reservationKey);
+                        }
                     }
+                    return $reconciled;
                 }
-                return $reconciled;
             } else {
                 $pendingReservationKey = $this->readSequencePending($sequencePendingKey);
                 if ($pendingReservationKey !== null) {
@@ -1048,7 +1057,19 @@ final class ArcaClient
         $detail = $prepared['detail'];
         $detail['CbteDesde'] = $number;
         $detail['CbteHasta'] = $number;
-        $credentials = $this->auth->credentials('wsfe', (bool) ($options['forceRefresh'] ?? false));
+        try {
+            // WSAA authentication happens before the authorization request.
+            // If it fails here, WSFE has not received this voucher.
+            $credentials = $this->auth->credentials('wsfe', (bool) ($options['forceRefresh'] ?? false));
+        } catch (\\Throwable $exception) {
+            return [
+                'kind' => 'not_sent',
+                'attempted' => $coordinates,
+                'attempt' => ['reason' => 'wsaa_authentication_failed', 'message' => $exception->getMessage()],
+                'retryable' => true,
+            ];
+        }
+
         try {
             $response = $this->soap->execute('wsfe', 'FECAESolicitar', [
                 'Auth' => $this->authNode($credentials, $options['representedTaxId'] ?? null),
