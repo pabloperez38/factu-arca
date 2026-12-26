@@ -379,8 +379,8 @@ final class ArcaClient
             return [
                 'kind' => 'indeterminate',
                 'attempted' => $coordinates,
-                'attempt' => ['reason' => 'incomplete_response'],
-                'lookup' => ['kind' => 'not_found'],
+                'attempt' => ['reason' => 'not_found_yet'],
+                'lookup' => ['kind' => 'not_found', 'message' => 'La consulta no encontró el comprobante. Esto no habilita un reenvío automático.'],
             ];
         }
 
@@ -397,11 +397,11 @@ final class ArcaClient
             && (string) ($found['currencyId'] ?? '') === (string) $prepared['currencyId']
             && (float) ($found['exchangeRate'] ?? 0) === (float) $prepared['exchangeRate']
             && (int) ($found['totalAmount'] ?? -1) === (int) $prepared['amounts']['sentTotal']
-            && (int) ($found['netAmount'] ?? -1) === (int) ($prepared['detail']['ImpNeto'] * 100)
-            && (int) ($found['vatAmount'] ?? -1) === (int) ($prepared['detail']['ImpIVA'] * 100)
-            && (int) ($found['exemptAmount'] ?? -1) === (int) ($prepared['detail']['ImpOpEx'] * 100)
-            && (int) ($found['untaxedAmount'] ?? -1) === (int) ($prepared['detail']['ImpTotConc'] * 100)
-            && (int) ($found['taxAmount'] ?? -1) === (int) ($prepared['detail']['ImpTrib'] * 100);
+            && (int) ($found['netAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpNeto'] ?? 0)
+            && (int) ($found['vatAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpIVA'] ?? 0)
+            && (int) ($found['exemptAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpOpEx'] ?? 0)
+            && (int) ($found['untaxedAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpTotConc'] ?? 0)
+            && (int) ($found['taxAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpTrib'] ?? 0);
         if (! $matches) {
             return [
                 'kind' => 'conflict',
