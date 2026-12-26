@@ -44,8 +44,9 @@ final class WsaaAuthenticator
 
         $cache = $this->cacheRepository();
         if ($forceRefresh) {
+            // Keep the previous valid ticket available as a safe fallback if
+            // WSAA answers coe.alreadyAuthenticated during the forced login.
             unset($this->memory[$key]);
-            $cache->forget($key);
         } else {
             $stored = $this->readStored($cache, $key);
             if ($this->valid($stored)) {
