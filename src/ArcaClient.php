@@ -326,6 +326,14 @@ final class ArcaClient
                 $this->writeReservation($reservationKey, $record);
             }
 
+            // Persist the transition before the network request. If the worker
+            // dies during SOAP I/O, the next attempt knows this number may
+            // already have reached ARCA and must reconcile it first.
+            $record['state'] = 'sending';
+            $record['attempts'] = (int) ($record['attempts'] ?? 0) + 1;
+            $record['lastAttemptAt'] = gmdate(DATE_ATOM);
+            $this->writeReservation($reservationKey, $record);
+
             $outcome = $this->authorize($prepared, $number, $options);
             if ($outcome['kind'] === 'indeterminate') {
                 $record['state'] = 'indeterminate';
