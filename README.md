@@ -168,15 +168,14 @@ Usá una clave estable por operación de negocio:
 $result = Facturas::issue($input, ['idempotencyKey' => 'venta:'.$sale->id]);
 ```
 
-Las reservas y tickets WSAA se cifran con el encriptador de Laravel y se guardan
-en el cache store configurado. Para emitir, solo se aceptan stores `redis` o
-`database` con locks atómicos. Deben ser compartidos por todos los workers e
-instancias; el cache `database` debe usar una conexión central. Redis debe tener
-persistencia y no debe expulsar estas claves. La emisión toma un lock por
-secuencia, persiste el número antes del envío y concilia un reintento con
-`FECompConsultar`. No limpies las reservas mientras haya emisiones sin
-conciliar. `recover($key)` consulta una reserva sin emitir de nuevo. Estas
-garantías cubren los procesos que comparten el mismo cache store.
+En aplicaciones multitenant, las reservas, los tickets WSAA y los locks
+se almacenan exclusivamente en las tablas `cache` y `cache_locks` de la base
+de datos tenant activa. Todos los workers que emitan para un mismo comercio
+deben utilizar esa misma base tenant. La emisión reserva el número antes del
+envío y utiliza `FECompConsultar` para conciliar reintentos. Si el resultado
+queda indeterminado, recuperá la operación con `recover($key)` antes de
+intentar cualquier nueva emisión. No limpies las tablas mientras existan
+operaciones sin conciliar.
 
 ## Notas de crédito y débito
 
