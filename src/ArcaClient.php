@@ -372,6 +372,8 @@ final class ArcaClient
             && (int) ($found['exemptAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpOpEx'] ?? 0)
             && (int) ($found['untaxedAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpTotConc'] ?? 0)
             && (int) ($found['taxAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpTrib'] ?? 0);
+
+        return $matches;
     }
 
     private function reconcileReservation(array $record, array $options): array
