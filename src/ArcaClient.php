@@ -227,7 +227,7 @@ final class ArcaClient
             ], $options);
         }
 
-        $sequenceLock = 'facturas:sequence:'.hash('sha256', implode('|', [
+        $sequenceLock = ($this->config['cache_prefix'] ?? 'facturas:').'sequence:'.hash('sha256', implode('|', [
             $this->config['environment'],
             $this->config['tax_id'],
             $prepared['salesPoint'],
@@ -433,7 +433,7 @@ final class ArcaClient
 
     private function reservationKey(string $idempotencyKey): string
     {
-        return 'facturas:reservation:'.hash('sha256', implode('|', [
+        return ($this->config['cache_prefix'] ?? 'facturas:').'reservation:'.hash('sha256', implode('|', [
             $this->config['environment'],
             $this->config['tax_id'],
             $idempotencyKey,
@@ -442,7 +442,7 @@ final class ArcaClient
 
     private function sequencePendingKey(int $salesPoint, int $voucherType): string
     {
-        return 'facturas:sequence:'.hash('sha256', implode('|', [
+        return ($this->config['cache_prefix'] ?? 'facturas:').'sequence:'.hash('sha256', implode('|', [
             $this->config['environment'],
             $this->config['tax_id'],
             $salesPoint,
@@ -624,7 +624,7 @@ final class ArcaClient
         if ($record === null) {
             throw new \InvalidArgumentException('No existe una reserva local para esa idempotencyKey.');
         }
-        $sequenceLock = 'facturas:sequence:'.hash('sha256', implode('|', [
+        $sequenceLock = ($this->config['cache_prefix'] ?? 'facturas:').'sequence:'.hash('sha256', implode('|', [
             $this->config['environment'],
             $this->config['tax_id'],
             $record['salesPoint'],
