@@ -1061,7 +1061,7 @@ final class ArcaClient
             // WSAA authentication happens before the authorization request.
             // If it fails here, WSFE has not received this voucher.
             $credentials = $this->auth->credentials('wsfe', (bool) ($options['forceRefresh'] ?? false));
-        } catch (\\Throwable $exception) {
+        } catch (\Throwable $exception) {
             return [
                 'kind' => 'not_sent',
                 'attempted' => $coordinates,
