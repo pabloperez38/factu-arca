@@ -39,6 +39,18 @@ foreach ([
     }
 }
 
+
+$tenantAConfig = [...$config, 'cache_prefix' => 'facturas:tenant:'.hash('sha256', 'tenant-a').':'];
+$tenantBConfig = [...$config, 'cache_prefix' => 'facturas:tenant:'.hash('sha256', 'tenant-b').':'];
+$tenantAClient = new ArcaClient($tenantAConfig, new WsaaAuthenticator($tenantAConfig));
+$tenantBClient = new ArcaClient($tenantBConfig, new WsaaAuthenticator($tenantBConfig));
+$reservationKey = new ReflectionMethod(ArcaClient::class, 'reservationKey');
+$sequencePendingKey = new ReflectionMethod(ArcaClient::class, 'sequencePendingKey');
+if ($reservationKey->invoke($tenantAClient, 'sale:1') === $reservationKey->invoke($tenantBClient, 'sale:1')
+    || $sequencePendingKey->invoke($tenantAClient, 1, 11) === $sequencePendingKey->invoke($tenantBClient, 1, 11)) {
+    throw new RuntimeException('Las reservas y secuencias de dos tenants deben quedar aisladas.');
+}
+
 $client = new ArcaClient($config, new WsaaAuthenticator($config));
 
 $cInvoice = $client->preview([
