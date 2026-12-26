@@ -354,6 +354,26 @@ final class ArcaClient
         });
     }
 
+    private function matchesRecoveredVoucher(array $found, array $record, array $prepared): bool
+    {
+        $matches = (int) ($found['voucherType'] ?? 0) === (int) $record['voucherType']
+            && (int) ($found['salesPoint'] ?? 0) === (int) $record['salesPoint']
+            && (int) ($found['number'] ?? 0) === (int) $record['number']
+            && (string) ($found['date'] ?? '') === (string) $prepared['date']
+            && (int) ($found['concept'] ?? -1) === (int) $prepared['header']['concept']
+            && (int) ($found['documentType'] ?? -1) === (int) $prepared['header']['documentType']
+            && (string) ($found['documentNumber'] ?? '') === (string) $prepared['header']['documentNumber']
+            && (int) ($found['receiverVatConditionId'] ?? -1) === (int) $prepared['header']['receiverVatConditionId']
+            && (string) ($found['currencyId'] ?? '') === (string) $prepared['currencyId']
+            && (float) ($found['exchangeRate'] ?? 0) === (float) $prepared['exchangeRate']
+            && (int) ($found['totalAmount'] ?? -1) === (int) $prepared['amounts']['sentTotal']
+            && (int) ($found['netAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpNeto'] ?? 0)
+            && (int) ($found['vatAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpIVA'] ?? 0)
+            && (int) ($found['exemptAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpOpEx'] ?? 0)
+            && (int) ($found['untaxedAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpTotConc'] ?? 0)
+            && (int) ($found['taxAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpTrib'] ?? 0);
+    }
+
     private function reconcileReservation(array $record, array $options): array
     {
         // Always reconcile under the CUIT captured when this reservation was
@@ -386,22 +406,7 @@ final class ArcaClient
 
         $prepared = $record['prepared'];
         $raw = $found['raw'] ?? [];
-        $matches = (int) ($found['voucherType'] ?? 0) === (int) $record['voucherType']
-            && (int) ($found['salesPoint'] ?? 0) === (int) $record['salesPoint']
-            && (int) ($found['number'] ?? 0) === (int) $record['number']
-            && (string) ($found['date'] ?? '') === (string) $prepared['date']
-            && (int) ($found['concept'] ?? -1) === (int) $prepared['header']['concept']
-            && (int) ($found['documentType'] ?? -1) === (int) $prepared['header']['documentType']
-            && (string) ($found['documentNumber'] ?? '') === (string) $prepared['header']['documentNumber']
-            && (int) ($found['receiverVatConditionId'] ?? -1) === (int) $prepared['header']['receiverVatConditionId']
-            && (string) ($found['currencyId'] ?? '') === (string) $prepared['currencyId']
-            && (float) ($found['exchangeRate'] ?? 0) === (float) $prepared['exchangeRate']
-            && (int) ($found['totalAmount'] ?? -1) === (int) $prepared['amounts']['sentTotal']
-            && (int) ($found['netAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpNeto'] ?? 0)
-            && (int) ($found['vatAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpIVA'] ?? 0)
-            && (int) ($found['exemptAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpOpEx'] ?? 0)
-            && (int) ($found['untaxedAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpTotConc'] ?? 0)
-            && (int) ($found['taxAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpTrib'] ?? 0);
+        $matches = $this->matchesRecoveredVoucher($found, $record, $prepared);
         if (! $matches) {
             return [
                 'kind' => 'conflict',
