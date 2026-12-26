@@ -206,6 +206,11 @@ final class ArcaClient
             throw new \InvalidArgumentException('idempotencyKey debe tener entre 1 y 255 caracteres.');
         }
         if ($idempotencyKey === null) {
+            throw new \\InvalidArgumentException(
+                'idempotencyKey es obligatorio para emitir comprobantes. Usá una clave estable por operación comercial y reutilizala en cada reintento.'
+            );
+        }
+        if ($idempotencyKey === null) {
             $number = isset($options['number'])
                 ? $this->positiveInteger($options['number'], 'number')
                 : $this->lastAuthorized([
