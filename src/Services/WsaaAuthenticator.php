@@ -33,7 +33,7 @@ final class WsaaAuthenticator
             throw new ArcaConfigurationException('ARCA_ENVIRONMENT debe ser test o production.');
         }
 
-        $key = 'facturas:wsaa:'.hash('sha256', implode('|', [
+        $key = (string) ($this->config['cache_prefix'] ?? 'facturas:').'wsaa:'.hash('sha256', implode('|', [
             $environment,
             $service,
             hash('sha256', $certificate),
@@ -55,9 +55,11 @@ final class WsaaAuthenticator
 
         $lock = Cache::store($this->config['cache_store'] ?? null)->lock($key.':lock', 60);
         return $lock->block(10, function () use ($cache, $key, $service, $certificate, $privateKey, $forceRefresh): array {
-            $stored = $this->readStored($cache, $key);
-            if ($this->valid($stored)) {
-                return $this->memory[$key] = $stored;
+            if (! $forceRefresh) {
+                $stored = $this->readStored($cache, $key);
+                if ($this->valid($stored)) {
+                    return $this->memory[$key] = $stored;
+                }
             }
 
             try {
