@@ -70,7 +70,7 @@ $client = app(ArcaClientFactory::class)->forTenant(
     ],
     options: [
         'timeout' => 30,
-        'cache_store' => 'redis', // Redis compartido entre todos los workers/instancias.
+        'cache_store' => 'database', // Tablas cache/cache_locks dentro de la BD tenant activa.
     ],
 );
 
@@ -85,14 +85,23 @@ la base de datos del tenant activo y pasarse a la fábrica en cada resolución.
 No se guardan en el cache ni se comparten entre comercios.
 
 El prefijo de cache incluye un hash del identificador del tenant y se aplica a
-tickets WSAA, reservas, secuencias y locks. Para emitir, el SDK rechaza stores
-que no sean `redis` o `database` y verifica que implementen locks atómicos.
-El store debe ser compartido por todos los workers e instancias. Si usás
-`database`, configurá la conexión y tabla del cache en la base central, no en
-la base tenant; si usás Redis, configurá persistencia y una política que no
-evictúe las reservas. No limpies ni expires reservas mientras haya emisiones
-sin conciliar. No pases credenciales de un comercio a otro ni uses la facade
-global dentro de rutas o jobs multitenant.
+tickets WSAA, reservas, secuencias y locks. Para emitir, el SDK acepta el store
+`database` y verifica que implemente locks atómicos. En una aplicación
+multitenant, configurá ese store para usar la conexión tenant activa (por
+ejemplo, la conexión `tenant` de Stancl Tenancy), nunca la conexión central.
+
+Las tablas `cache` y `cache_locks` deben existir en **cada base de datos tenant**.
+Crealas mediante las migraciones de Laravel dentro del directorio de
+migraciones tenant de tu aplicación y ejecutalas para todos los comercios.
+La conexión `tenant` debe apuntar a la base del comercio activo antes de
+resolver el cliente y efectuar la emisión. Así, tickets, reservas, secuencias
+y bloqueos quedan físicamente dentro de esa base, sin compartirlos con otros
+tenants ni modificar la base central.
+
+Todos los workers que emitan para un mismo comercio deben conectarse a esa
+misma base tenant. No limpies las tablas de cache mientras haya emisiones sin
+conciliar. No pases credenciales de un comercio a otro ni uses la facade global
+dentro de rutas o jobs multitenant.
 
 ## Generar clave y CSR
 
