@@ -16,6 +16,17 @@ final class FacturasServiceProvider extends ServiceProvider
         // The factory is stateless. Tenant-specific clients and authenticators
         // are created per call and must never be registered as singletons.
         $this->app->singleton(ArcaClientFactory::class, fn (): ArcaClientFactory => new ArcaClientFactory());
+
+        // Backward-compatible default client for single-tenant applications.
+        // Multitenant applications must resolve ArcaClientFactory and call
+        // forTenant() with the active tenant's credentials.
+        $this->app->bind(WsaaAuthenticator::class, function ($app): WsaaAuthenticator {
+            return new WsaaAuthenticator((array) $app['config']->get('facturas'));
+        });
+        $this->app->bind(ArcaClient::class, function ($app): ArcaClient {
+            $config = (array) $app['config']->get('facturas');
+            return new ArcaClient($config, new WsaaAuthenticator($config));
+        });
     }
 
     public function boot(): void
