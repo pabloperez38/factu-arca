@@ -70,7 +70,7 @@ $client = app(ArcaClientFactory::class)->forTenant(
     ],
     options: [
         'timeout' => 30,
-        'cache_store' => 'database', // Tablas cache/cache_locks dentro de la BD tenant activa.
+        'cache_connection' => 'tenant', // Conexión Stancl de la BD tenant activa.
     ],
 );
 
@@ -84,19 +84,16 @@ y claves privadas deben obtenerse desde la configuración fiscal almacenada en
 la base de datos del tenant activo y pasarse a la fábrica en cada resolución.
 No se guardan en el cache ni se comparten entre comercios.
 
-El prefijo de cache incluye un hash del identificador del tenant y se aplica a
-tickets WSAA, reservas, secuencias y locks. Para emitir, el SDK acepta el store
-`database` y verifica que implemente locks atómicos. En una aplicación
-multitenant, configurá ese store para usar la conexión tenant activa (por
-ejemplo, la conexión `tenant` de Stancl Tenancy), nunca la conexión central.
+El SDK crea su propio `DatabaseStore` usando directamente la conexión indicada
+por `cache_connection` (por defecto, `tenant`, la conexión activa de Stancl).
+No utiliza el cache global de Laravel ni cambia su configuración, por lo que
+no deriva accidentalmente hacia la base central en workers persistentes.
 
 Las tablas `cache` y `cache_locks` deben existir en **cada base de datos tenant**.
-Crealas mediante las migraciones de Laravel dentro del directorio de
-migraciones tenant de tu aplicación y ejecutalas para todos los comercios.
-La conexión `tenant` debe apuntar a la base del comercio activo antes de
-resolver el cliente y efectuar la emisión. Así, tickets, reservas, secuencias
-y bloqueos quedan físicamente dentro de esa base, sin compartirlos con otros
-tenants ni modificar la base central.
+Crealas mediante migraciones Laravel dentro de `database/migrations/tenant` y
+ejecutalas para todos los comercios. La conexión `tenant` debe estar inicializada
+antes de crear el cliente y emitir. Tickets WSAA, reservas, secuencias y locks
+quedan físicamente dentro de la base de ese comercio, sin tocar la base central.
 
 Todos los workers que emitan para un mismo comercio deben conectarse a esa
 misma base tenant. No limpies las tablas de cache mientras haya emisiones sin
