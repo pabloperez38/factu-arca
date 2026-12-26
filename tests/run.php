@@ -11,6 +11,7 @@ require __DIR__.'/../src/Services/SoapTransport.php';
 require __DIR__.'/../src/Services/WsaaAuthenticator.php';
 require __DIR__.'/../src/Services/PadronService.php';
 require __DIR__.'/../src/ArcaClient.php';
+require __DIR__.'/../src/ArcaClientFactory.php';
 
 use LaPyme\Facturas\ArcaClient;
 use LaPyme\Facturas\Services\WsaaAuthenticator;
@@ -22,6 +23,20 @@ $config = [
     'environment' => 'test',
     'timeout' => 30,
 ];
+
+$factory = new ArcaClientFactory();
+foreach ([
+    ['', [], 'El identificador vacío del tenant debe rechazarse.'],
+    ['tenant-a', [], 'Las credenciales incompletas del tenant deben rechazarse.'],
+] as [$tenantId, $credentials, $message]) {
+    try {
+        $factory->forTenant($tenantId, $credentials);
+        throw new RuntimeException($message);
+    } catch (ArcaConfigurationException) {
+        // Expected validation before any Laravel config or network access.
+    }
+}
+
 $client = new ArcaClient($config, new WsaaAuthenticator($config));
 
 $cInvoice = $client->preview([
