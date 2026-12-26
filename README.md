@@ -45,6 +45,46 @@ ARCA_TIMEOUT=30
 Las claves privadas y certificados son secretos: no los subas al repositorio ni
 los incluyas en logs. Empezá en homologación (`test`).
 
+## Uso en aplicaciones multitenant
+
+En aplicaciones con varios comercios, no uses la facade global `Facturas` para
+operaciones de un tenant. La facade y el cliente predeterminado se conservan
+para compatibilidad con instalaciones de un solo CUIT.
+
+Resolvé `ArcaClientFactory` y creá un cliente nuevo con el identificador del
+tenant y sus credenciales obtenidas desde el almacenamiento aislado de ese
+comercio:
+
+```php
+use LaPyme\\Facturas\\ArcaClientFactory;
+
+$client = app(ArcaClientFactory::class)->forTenant(
+    tenantId: (string) tenant('id'),
+    credentials: [
+        'tax_id' => $configuracionArca->cuit,
+        'certificate' => $configuracionArca->certificado,
+        'private_key' => $configuracionArca->clave_privada,
+        'environment' => $configuracionArca->ambiente === 'produccion'
+            ? 'production'
+            : 'test',
+    ],
+    options: [
+        'timeout' => 30,
+        'cache_store' => 'redis',
+    ],
+);
+
+$result = $client->issue($input, [
+    'idempotencyKey' => 'venta:'.$sale->id,
+]);
+```
+
+La fábrica no guarda clientes ni credenciales entre llamadas. El prefijo de
+cache incluye un hash del identificador del tenant y se aplica a tickets WSAA,
+reservas, secuencias y locks. Usá un cache compartido con soporte de locks para
+coordinar workers. No pases credenciales de un comercio a otro ni uses la
+facade global dentro de rutas o jobs multitenant.
+
 ## Generar clave y CSR
 
 ```bash
