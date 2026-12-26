@@ -45,6 +45,61 @@ ARCA_TIMEOUT=30
 Las claves privadas y certificados son secretos: no los subas al repositorio ni
 los incluyas en logs. Empezá en homologación (`test`).
 
+## Uso en aplicaciones multitenant
+
+En aplicaciones con varios comercios, no uses la facade global `Facturas` para
+operaciones de un tenant. La facade y el cliente predeterminado se conservan
+para compatibilidad con instalaciones de un solo CUIT.
+
+Resolvé `ArcaClientFactory` y creá un cliente nuevo con el identificador del
+tenant y sus credenciales obtenidas desde el almacenamiento aislado de ese
+comercio:
+
+```php
+use LaPyme\\Facturas\\ArcaClientFactory;
+
+$client = app(ArcaClientFactory::class)->forTenant(
+    tenantId: (string) tenant()->getTenantKey(),
+    credentials: [
+        'tax_id' => $configuracionArca->cuit,
+        'certificate' => $configuracionArca->certificado,
+        'private_key' => $configuracionArca->clave_privada,
+        'environment' => $configuracionArca->ambiente === 'produccion'
+            ? 'production'
+            : 'test',
+    ],
+    options: [
+        'timeout' => 30,
+        'cache_connection' => 'tenant', // Conexión Stancl de la BD tenant activa.
+    ],
+);
+
+$result = $client->issue($input, [
+    'idempotencyKey' => 'venta:'.$sale->id,
+]);
+```
+
+La fábrica no guarda clientes ni credenciales entre llamadas. Los certificados
+y claves privadas deben obtenerse desde la configuración fiscal almacenada en
+la base de datos del tenant activo y pasarse a la fábrica en cada resolución.
+No se guardan en el cache ni se comparten entre comercios.
+
+El SDK crea su propio `DatabaseStore` usando directamente la conexión indicada
+por `cache_connection` (por defecto, `tenant`, la conexión activa de Stancl).
+No utiliza el cache global de Laravel ni cambia su configuración, por lo que
+no deriva accidentalmente hacia la base central en workers persistentes.
+
+Las tablas `cache` y `cache_locks` deben existir en **cada base de datos tenant**.
+Crealas mediante migraciones Laravel dentro de `database/migrations/tenant` y
+ejecutalas para todos los comercios. La conexión `tenant` debe estar inicializada
+antes de crear el cliente y emitir. Tickets WSAA, reservas, secuencias y locks
+quedan físicamente dentro de la base de ese comercio, sin tocar la base central.
+
+Todos los workers que emitan para un mismo comercio deben conectarse a esa
+misma base tenant. No limpies las tablas de cache mientras haya emisiones sin
+conciliar. No pases credenciales de un comercio a otro ni uses la facade global
+dentro de rutas o jobs multitenant.
+
 ## Generar clave y CSR
 
 ```bash
@@ -114,12 +169,14 @@ $result = Facturas::issue($input, ['idempotencyKey' => 'venta:'.$sale->id]);
 ```
 
 Las reservas y tickets WSAA se cifran con el encriptador de Laravel y se guardan
-en el cache store configurado. La emisión con clave toma un lock por secuencia,
-persiste el número antes del envío y concilia un reintento con `FECompConsultar`.
-Configurá un cache compartido con locks para coordinar varios workers; no limpies
-las reservas mientras haya emisiones sin conciliar. `recover($key)` consulta una
-reserva sin emitir de nuevo. Estas garantías cubren los procesos que comparten
-el mismo cache store.
+en el cache store configurado. Para emitir, solo se aceptan stores `redis` o
+`database` con locks atómicos. Deben ser compartidos por todos los workers e
+instancias; el cache `database` debe usar una conexión central. Redis debe tener
+persistencia y no debe expulsar estas claves. La emisión toma un lock por
+secuencia, persiste el número antes del envío y concilia un reintento con
+`FECompConsultar`. No limpies las reservas mientras haya emisiones sin
+conciliar. `recover($key)` consulta una reserva sin emitir de nuevo. Estas
+garantías cubren los procesos que comparten el mismo cache store.
 
 ## Notas de crédito y débito
 

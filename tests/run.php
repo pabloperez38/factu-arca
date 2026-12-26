@@ -11,8 +11,11 @@ require __DIR__.'/../src/Services/SoapTransport.php';
 require __DIR__.'/../src/Services/WsaaAuthenticator.php';
 require __DIR__.'/../src/Services/PadronService.php';
 require __DIR__.'/../src/ArcaClient.php';
+require __DIR__.'/../src/ArcaClientFactory.php';
 
 use LaPyme\Facturas\ArcaClient;
+use LaPyme\Facturas\ArcaClientFactory;
+use LaPyme\Facturas\Exceptions\ArcaConfigurationException;
 use LaPyme\Facturas\Services\WsaaAuthenticator;
 
 $config = [
@@ -22,7 +25,90 @@ $config = [
     'environment' => 'test',
     'timeout' => 30,
 ];
+
+$factory = new ArcaClientFactory();
+foreach ([
+    ['', [], 'El identificador vacío del tenant debe rechazarse.'],
+    ['tenant-a', [], 'Las credenciales incompletas del tenant deben rechazarse.'],
+] as [$tenantId, $credentials, $message]) {
+    try {
+        $factory->forTenant($tenantId, $credentials);
+        throw new RuntimeException($message);
+    } catch (ArcaConfigurationException) {
+        // Expected validation before any Laravel config or network access.
+    }
+}
+
+
+$tenantAConfig = [...$config, 'cache_prefix' => 'facturas:tenant:'.hash('sha256', 'tenant-a').':'];
+$tenantBConfig = [...$config, 'cache_prefix' => 'facturas:tenant:'.hash('sha256', 'tenant-b').':'];
+$tenantAClient = new ArcaClient($tenantAConfig, new WsaaAuthenticator($tenantAConfig));
+$tenantBClient = new ArcaClient($tenantBConfig, new WsaaAuthenticator($tenantBConfig));
+$reservationKey = new ReflectionMethod(ArcaClient::class, 'reservationKey');
+$sequencePendingKey = new ReflectionMethod(ArcaClient::class, 'sequencePendingKey');
+if ($reservationKey->invoke($tenantAClient, 'sale:1') === $reservationKey->invoke($tenantBClient, 'sale:1')
+    || $sequencePendingKey->invoke($tenantAClient, 1, 11) === $sequencePendingKey->invoke($tenantBClient, 1, 11)) {
+    throw new RuntimeException('Las reservas y secuencias de dos tenants deben quedar aisladas.');
+}
+
+$recoveryMatcher = new ReflectionMethod(ArcaClient::class, 'matchesRecoveredVoucher');
+$preparedForRecovery = [
+    'date' => '2026-12-26',
+    'header' => [
+        'concept' => 1,
+        'documentType' => 80,
+        'documentNumber' => '20123456789',
+        'receiverVatConditionId' => 1,
+    ],
+    'currencyId' => 'PES',
+    'exchangeRate' => '1',
+    'amounts' => ['sentTotal' => 12100],
+    'detail' => [
+        'ImpNeto' => '100.00',
+        'ImpIVA' => '21.00',
+        'ImpOpEx' => '0.00',
+        'ImpTotConc' => '0.00',
+        'ImpTrib' => '0.00',
+    ],
+];
+$recordForRecovery = ['salesPoint' => 3, 'voucherType' => 1, 'number' => 9];
+$foundForRecovery = [
+    'salesPoint' => 3, 'voucherType' => 1, 'number' => 9,
+    'date' => '2026-12-26', 'concept' => 1,
+    'documentType' => 80, 'documentNumber' => '20123456789',
+    'receiverVatConditionId' => 1, 'currencyId' => 'PES',
+    'exchangeRate' => '1', 'totalAmount' => 12100,
+    'netAmount' => 10000, 'vatAmount' => 2100,
+    'exemptAmount' => 0, 'untaxedAmount' => 0, 'taxAmount' => 0,
+];
+if (! $recoveryMatcher->invoke($client = new ArcaClient($config, new WsaaAuthenticator($config)), $foundForRecovery, $recordForRecovery, $preparedForRecovery)) {
+    throw new RuntimeException('La recuperación debe aceptar un comprobante fiscal idéntico.');
+}
+$wrongReceiver = [...$foundForRecovery, 'documentNumber' => '20111111118'];
+if ($recoveryMatcher->invoke($client, $wrongReceiver, $recordForRecovery, $preparedForRecovery)) {
+    throw new RuntimeException('La recuperación no debe aceptar un CUIT receptor diferente.');
+}
+$wrongTotal = [...$foundForRecovery, 'totalAmount' => 12101];
+if ($recoveryMatcher->invoke($client, $wrongTotal, $recordForRecovery, $preparedForRecovery)) {
+    throw new RuntimeException('La recuperación no debe aceptar un importe total diferente.');
+}
+
 $client = new ArcaClient($config, new WsaaAuthenticator($config));
+
+$missingIdempotencyRejected = false;
+try {
+    $client->issue([
+        'issuer' => 'monotributo',
+        'salesPoint' => 3,
+        'to' => ['condition' => 'consumidor_final'],
+        'items' => [['amount' => 150_000]],
+    ]);
+} catch (InvalidArgumentException $exception) {
+    $missingIdempotencyRejected = str_contains($exception->getMessage(), 'idempotencyKey es obligatorio');
+}
+if (! $missingIdempotencyRejected) {
+    throw new RuntimeException('La emisión debe exigir una clave de idempotencia.');
+}
 
 $cInvoice = $client->preview([
     'issuer' => 'monotributo',

@@ -4,8 +4,9 @@ declare(strict_types=1);
 
 namespace LaPyme\Facturas\Services;
 
-use Illuminate\Contracts\Cache\Repository;
-use Illuminate\Support\Facades\Cache;
+use Illuminate\Cache\DatabaseStore;
+use Illuminate\Cache\Repository;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Crypt;
 use LaPyme\Facturas\Exceptions\ArcaConfigurationException;
 use LaPyme\Facturas\Exceptions\ArcaSoapFaultException;
@@ -33,7 +34,7 @@ final class WsaaAuthenticator
             throw new ArcaConfigurationException('ARCA_ENVIRONMENT debe ser test o production.');
         }
 
-        $key = 'facturas:wsaa:'.hash('sha256', implode('|', [
+        $key = (string) ($this->config['cache_prefix'] ?? 'facturas:').'wsaa:'.hash('sha256', implode('|', [
             $environment,
             $service,
             hash('sha256', $certificate),
@@ -44,8 +45,9 @@ final class WsaaAuthenticator
 
         $cache = $this->cacheRepository();
         if ($forceRefresh) {
+            // Keep the previous valid ticket available as a safe fallback if
+            // WSAA answers coe.alreadyAuthenticated during the forced login.
             unset($this->memory[$key]);
-            $cache->forget($key);
         } else {
             $stored = $this->readStored($cache, $key);
             if ($this->valid($stored)) {
@@ -53,11 +55,13 @@ final class WsaaAuthenticator
             }
         }
 
-        $lock = Cache::store($this->config['cache_store'] ?? null)->lock($key.':lock', 60);
+        $lock = $cache->lock($key.':lock', 60);
         return $lock->block(10, function () use ($cache, $key, $service, $certificate, $privateKey, $forceRefresh): array {
-            $stored = $this->readStored($cache, $key);
-            if ($this->valid($stored)) {
-                return $this->memory[$key] = $stored;
+            if (! $forceRefresh) {
+                $stored = $this->readStored($cache, $key);
+                if ($this->valid($stored)) {
+                    return $this->memory[$key] = $stored;
+                }
             }
 
             try {
@@ -191,7 +195,16 @@ final class WsaaAuthenticator
 
     private function cacheRepository(): Repository
     {
-        return Cache::store($this->config['cache_store'] ?? null);
+        if (($this->config['cache_store'] ?? 'database') !== 'database') {
+            throw new ArcaConfigurationException('La autenticación multitenant requiere cache database en la conexión tenant activa.');
+        }
+
+        return new Repository(new DatabaseStore(
+            DB::connection((string) ($this->config['cache_connection'] ?? 'tenant')),
+            (string) ($this->config['cache_table'] ?? 'cache'),
+            (string) ($this->config['cache_prefix'] ?? ''),
+            (string) ($this->config['cache_lock_table'] ?? 'cache_locks'),
+        ));
     }
 
     private function valid(?array $credentials): bool

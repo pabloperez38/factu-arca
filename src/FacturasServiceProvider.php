@@ -13,14 +13,19 @@ final class FacturasServiceProvider extends ServiceProvider
     {
         $this->mergeConfigFrom(dirname(__DIR__).'/config/facturas.php', 'facturas');
 
-        $this->app->singleton(WsaaAuthenticator::class, function ($app): WsaaAuthenticator {
+        // The factory is stateless. Tenant-specific clients and authenticators
+        // are created per call and must never be registered as singletons.
+        $this->app->singleton(ArcaClientFactory::class, fn (): ArcaClientFactory => new ArcaClientFactory());
+
+        // Backward-compatible default client for single-tenant applications.
+        // Multitenant applications must resolve ArcaClientFactory and call
+        // forTenant() with the active tenant's credentials.
+        $this->app->bind(WsaaAuthenticator::class, function ($app): WsaaAuthenticator {
             return new WsaaAuthenticator((array) $app['config']->get('facturas'));
         });
-        $this->app->singleton(ArcaClient::class, function ($app): ArcaClient {
-            return new ArcaClient(
-                (array) $app['config']->get('facturas'),
-                $app->make(WsaaAuthenticator::class),
-            );
+        $this->app->bind(ArcaClient::class, function ($app): ArcaClient {
+            $config = (array) $app['config']->get('facturas');
+            return new ArcaClient($config, new WsaaAuthenticator($config));
         });
     }
 

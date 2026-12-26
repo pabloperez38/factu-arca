@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace LaPyme\Facturas;
 
-use Illuminate\Support\Facades\Cache;
+use Illuminate\Cache\DatabaseStore;
+use Illuminate\Cache\Repository as CacheRepository;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Crypt;
 use LaPyme\Facturas\Exceptions\ArcaConfigurationException;
 use LaPyme\Facturas\Services\PadronService;
@@ -206,35 +208,21 @@ final class ArcaClient
             throw new \InvalidArgumentException('idempotencyKey debe tener entre 1 y 255 caracteres.');
         }
         if ($idempotencyKey === null) {
-            $number = isset($options['number'])
-                ? $this->positiveInteger($options['number'], 'number')
-                : $this->lastAuthorized([
-                    'salesPoint' => $prepared['salesPoint'],
-                    'voucherType' => $prepared['voucherType'],
-                ], $options) + 1;
-
-            $outcome = $this->authorize($prepared, $number, $options);
-            if ($outcome['kind'] !== 'indeterminate') {
-                return $outcome;
-            }
-
-            return $this->reconcileReservation([
-                'salesPoint' => $prepared['salesPoint'],
-                'voucherType' => $prepared['voucherType'],
-                'number' => $number,
-                'prepared' => $prepared,
-                'representedTaxId' => (string) ($options['representedTaxId'] ?? $this->config['tax_id']),
-            ], $options);
+            throw new \InvalidArgumentException(
+                'idempotencyKey es obligatorio para emitir comprobantes. Usá una clave estable por operación comercial y reutilizala en cada reintento.'
+            );
         }
 
-        $sequenceLock = 'facturas:sequence:'.hash('sha256', implode('|', [
+        $this->assertSafeReservationStore();
+
+        $sequenceLock = ($this->config['cache_prefix'] ?? 'facturas:').'sequence:'.hash('sha256', implode('|', [
             $this->config['environment'],
             $this->config['tax_id'],
             $prepared['salesPoint'],
             $prepared['voucherType'],
         ]));
         $sequencePendingKey = $sequenceLock.':pending';
-        $cache = Cache::store($this->config['cache_store'] ?? null);
+        $cache = $this->cacheRepository();
         $lockSeconds = max(300, ((int) ($this->config['timeout'] ?? 30) * 3) + 120);
 
         return $cache->lock($sequenceLock, $lockSeconds)->block(30, function () use ($prepared, $options, $idempotencyKey, $sourceInput, $cache, $lockSeconds, $sequencePendingKey): array {
@@ -251,7 +239,12 @@ final class ArcaClient
                 if (! hash_equals((string) ($record['fingerprint'] ?? ''), $fingerprint)) {
                     throw new \InvalidArgumentException('La idempotencyKey ya fue usada con datos fiscales distintos.');
                 }
-                if (in_array($record['state'] ?? null, ['authorized', 'rejected', 'conflict'], true)
+                if (($record['state'] ?? null) === 'not_sent') {
+                    // WSAA failed before FECAESolicitar was transmitted. Reuse
+                    // the same reserved number and idempotency key safely.
+                    $number = (int) $record['number'];
+                    $prepared = $record['prepared'];
+                } elseif (in_array($record['state'] ?? null, ['authorized', 'rejected', 'conflict'], true)
                     && is_array($record['outcome'] ?? null)) {
                     if ($record['state'] !== 'conflict') {
                         $this->clearSequencePending($sequencePendingKey, $reservationKey);
@@ -260,9 +253,14 @@ final class ArcaClient
                     return $record['outcome'];
                 }
 
-                $reconciled = $this->reconcileReservation($record, $options);
-                if (($reconciled['kind'] ?? null) !== 'indeterminate'
-                    || ($reconciled['lookup']['kind'] ?? null) !== 'not_found') {
+                // An existing reservation means an earlier attempt may have
+                // reached ARCA. Even a successful "not found" lookup is not
+                // proof that it is safe to send again: WSFE may be eventually
+                // consistent. Keep the sequence blocked for explicit recovery.
+                if (($record['state'] ?? null) !== 'not_sent') {
+                    // Any previous attempt that may have reached WSFE is only
+                    // recoverable, never automatically re-issued.
+                    $reconciled = $this->reconcileReservation($record, $options);
                     if (in_array($reconciled['kind'] ?? null, ['authorized', 'rejected', 'conflict'], true)) {
                         $record['state'] = $reconciled['kind'];
                         $record['outcome'] = $reconciled;
@@ -273,8 +271,6 @@ final class ArcaClient
                     }
                     return $reconciled;
                 }
-                $number = (int) $record['number'];
-                $prepared = $record['prepared'];
             } else {
                 $pendingReservationKey = $this->readSequencePending($sequencePendingKey);
                 if ($pendingReservationKey !== null) {
@@ -326,6 +322,14 @@ final class ArcaClient
                 $this->writeReservation($reservationKey, $record);
             }
 
+            // Persist the transition before the network request. If the worker
+            // dies during SOAP I/O, the next attempt knows this number may
+            // already have reached ARCA and must reconcile it first.
+            $record['state'] = 'sending';
+            $record['attempts'] = (int) ($record['attempts'] ?? 0) + 1;
+            $record['lastAttemptAt'] = gmdate(DATE_ATOM);
+            $this->writeReservation($reservationKey, $record);
+
             $outcome = $this->authorize($prepared, $number, $options);
             if ($outcome['kind'] === 'indeterminate') {
                 $record['state'] = 'indeterminate';
@@ -347,9 +351,34 @@ final class ArcaClient
         });
     }
 
+    private function matchesRecoveredVoucher(array $found, array $record, array $prepared): bool
+    {
+        $matches = (int) ($found['voucherType'] ?? 0) === (int) $record['voucherType']
+            && (int) ($found['salesPoint'] ?? 0) === (int) $record['salesPoint']
+            && (int) ($found['number'] ?? 0) === (int) $record['number']
+            && (string) ($found['date'] ?? '') === (string) $prepared['date']
+            && (int) ($found['concept'] ?? -1) === (int) $prepared['header']['concept']
+            && (int) ($found['documentType'] ?? -1) === (int) $prepared['header']['documentType']
+            && (string) ($found['documentNumber'] ?? '') === (string) $prepared['header']['documentNumber']
+            && (int) ($found['receiverVatConditionId'] ?? -1) === (int) $prepared['header']['receiverVatConditionId']
+            && (string) ($found['currencyId'] ?? '') === (string) $prepared['currencyId']
+            && (float) ($found['exchangeRate'] ?? 0) === (float) $prepared['exchangeRate']
+            && (int) ($found['totalAmount'] ?? -1) === (int) $prepared['amounts']['sentTotal']
+            && (int) ($found['netAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpNeto'] ?? 0)
+            && (int) ($found['vatAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpIVA'] ?? 0)
+            && (int) ($found['exemptAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpOpEx'] ?? 0)
+            && (int) ($found['untaxedAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpTotConc'] ?? 0)
+            && (int) ($found['taxAmount'] ?? -1) === $this->pesosToMinor($prepared['detail']['ImpTrib'] ?? 0);
+
+        return $matches;
+    }
+
     private function reconcileReservation(array $record, array $options): array
     {
-        $options['representedTaxId'] ??= $record['representedTaxId'] ?? $this->config['tax_id'];
+        // Always reconcile under the CUIT captured when this reservation was
+        // created. A caller must not be able to redirect recovery to another
+        // represented taxpayer.
+        $options['representedTaxId'] = (string) ($record['representedTaxId'] ?? $this->config['tax_id']);
         $coordinates = [
             'salesPoint' => (int) $record['salesPoint'],
             'voucherType' => (int) $record['voucherType'],
@@ -369,21 +398,14 @@ final class ArcaClient
             return [
                 'kind' => 'indeterminate',
                 'attempted' => $coordinates,
-                'attempt' => ['reason' => 'incomplete_response'],
-                'lookup' => ['kind' => 'not_found'],
+                'attempt' => ['reason' => 'not_found_yet'],
+                'lookup' => ['kind' => 'not_found', 'message' => 'La consulta no encontró el comprobante. Esto no habilita un reenvío automático.'],
             ];
         }
 
         $prepared = $record['prepared'];
         $raw = $found['raw'] ?? [];
-        $matches = (int) ($found['voucherType'] ?? 0) === (int) $record['voucherType']
-            && (int) ($found['salesPoint'] ?? 0) === (int) $record['salesPoint']
-            && (int) ($found['number'] ?? 0) === (int) $record['number']
-            && (string) ($found['date'] ?? '') === (string) $prepared['date']
-            && (int) ($found['documentType'] ?? -1) === (int) $prepared['header']['documentType']
-            && (string) ($found['documentNumber'] ?? '') === (string) $prepared['header']['documentNumber']
-            && (string) ($found['currencyId'] ?? '') === (string) $prepared['currencyId']
-            && $this->pesosToMinor($raw['ImpTotal'] ?? 0) === (int) $prepared['amounts']['sentTotal'];
+        $matches = $this->matchesRecoveredVoucher($found, $record, $prepared);
         if (! $matches) {
             return [
                 'kind' => 'conflict',
@@ -433,7 +455,7 @@ final class ArcaClient
 
     private function reservationKey(string $idempotencyKey): string
     {
-        return 'facturas:reservation:'.hash('sha256', implode('|', [
+        return ($this->config['cache_prefix'] ?? 'facturas:').'reservation:'.hash('sha256', implode('|', [
             $this->config['environment'],
             $this->config['tax_id'],
             $idempotencyKey,
@@ -442,7 +464,7 @@ final class ArcaClient
 
     private function sequencePendingKey(int $salesPoint, int $voucherType): string
     {
-        return 'facturas:sequence:'.hash('sha256', implode('|', [
+        return ($this->config['cache_prefix'] ?? 'facturas:').'sequence:'.hash('sha256', implode('|', [
             $this->config['environment'],
             $this->config['tax_id'],
             $salesPoint,
@@ -452,19 +474,19 @@ final class ArcaClient
 
     private function readSequencePending(string $key): ?string
     {
-        $encrypted = Cache::store($this->config['cache_store'] ?? null)->get($key);
+        $encrypted = $this->cacheRepository()->get($key);
         return is_string($encrypted) ? Crypt::decryptString($encrypted) : null;
     }
 
     private function writeSequencePending(string $key, string $reservationKey): void
     {
-        Cache::store($this->config['cache_store'] ?? null)->forever($key, Crypt::encryptString($reservationKey));
+        $this->cacheRepository()->forever($key, Crypt::encryptString($reservationKey));
     }
 
     private function clearSequencePending(string $key, string $reservationKey): void
     {
         if ($this->readSequencePending($key) === $reservationKey) {
-            Cache::store($this->config['cache_store'] ?? null)->forget($key);
+            $this->cacheRepository()->forget($key);
         }
     }
 
@@ -504,7 +526,7 @@ final class ArcaClient
 
     private function readReservation(string $key): ?array
     {
-        $encrypted = Cache::store($this->config['cache_store'] ?? null)->get($key);
+        $encrypted = $this->cacheRepository()->get($key);
         if (! is_string($encrypted)) {
             return null;
         }
@@ -515,7 +537,7 @@ final class ArcaClient
 
     private function writeReservation(string $key, array $record): void
     {
-        Cache::store($this->config['cache_store'] ?? null)->forever(
+        $this->cacheRepository()->forever(
             $key,
             Crypt::encryptString(json_encode($record, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)),
         );
@@ -624,13 +646,13 @@ final class ArcaClient
         if ($record === null) {
             throw new \InvalidArgumentException('No existe una reserva local para esa idempotencyKey.');
         }
-        $sequenceLock = 'facturas:sequence:'.hash('sha256', implode('|', [
+        $sequenceLock = ($this->config['cache_prefix'] ?? 'facturas:').'sequence:'.hash('sha256', implode('|', [
             $this->config['environment'],
             $this->config['tax_id'],
             $record['salesPoint'],
             $record['voucherType'],
         ]));
-        $cache = Cache::store($this->config['cache_store'] ?? null);
+        $cache = $this->cacheRepository();
 
         return $cache->lock($sequenceLock, 300)->block(30, function () use ($cache, $reservationKey, $options): array {
             return $cache->lock($reservationKey.':lock', 300)->block(30, function () use ($reservationKey, $options): array {
@@ -1023,7 +1045,19 @@ final class ArcaClient
         $detail = $prepared['detail'];
         $detail['CbteDesde'] = $number;
         $detail['CbteHasta'] = $number;
-        $credentials = $this->auth->credentials('wsfe', (bool) ($options['forceRefresh'] ?? false));
+        try {
+            // WSAA authentication happens before the authorization request.
+            // If it fails here, WSFE has not received this voucher.
+            $credentials = $this->auth->credentials('wsfe', (bool) ($options['forceRefresh'] ?? false));
+        } catch (\Throwable $exception) {
+            return [
+                'kind' => 'not_sent',
+                'attempted' => $coordinates,
+                'attempt' => ['reason' => 'wsaa_authentication_failed', 'message' => $exception->getMessage()],
+                'retryable' => true,
+            ];
+        }
+
         try {
             $response = $this->soap->execute('wsfe', 'FECAESolicitar', [
                 'Auth' => $this->authNode($credentials, $options['representedTaxId'] ?? null),
@@ -1347,6 +1381,66 @@ final class ArcaClient
             }
             return trim((string) ($error['Msg'] ?? $error['message'] ?? ''));
         }, $errors)));
+    }
+
+
+    /**
+     * Invoice reservations must survive worker restarts and coordinate every
+     * application instance. File/array/memcached stores are not accepted.
+     */
+    /**
+     * Build a database cache repository directly on the active tenant connection.
+     * This deliberately bypasses Laravel's global cache store configuration so
+     * long-lived workers cannot leak one tenant's cache connection into another.
+     */
+    private function cacheRepository(): CacheRepository
+    {
+        $connection = (string) ($this->config['cache_connection'] ?? 'tenant');
+        $table = (string) ($this->config['cache_table'] ?? 'cache');
+        $lockTable = (string) ($this->config['cache_lock_table'] ?? 'cache_locks');
+
+        if ($connection === '' || $table === '' || $lockTable === '') {
+            throw new ArcaConfigurationException('La conexión y las tablas de cache tenant deben estar configuradas.');
+        }
+
+        return new CacheRepository(new DatabaseStore(
+            DB::connection($connection),
+            $table,
+            (string) ($this->config['cache_prefix'] ?? ''),
+            $lockTable,
+        ));
+    }
+
+    private function assertSafeReservationStore(): void
+    {
+        if (($this->config['cache_store'] ?? 'database') !== 'database') {
+            throw new ArcaConfigurationException(
+                'La emisión multitenant requiere cache_store=database sobre la conexión tenant activa. No se admite Redis ni cache global.'
+            );
+        }
+
+        $connection = (string) ($this->config['cache_connection'] ?? 'tenant');
+        try {
+            $database = DB::connection($connection);
+            $store = new DatabaseStore(
+                $database,
+                (string) ($this->config['cache_table'] ?? 'cache'),
+                (string) ($this->config['cache_prefix'] ?? ''),
+                (string) ($this->config['cache_lock_table'] ?? 'cache_locks'),
+            );
+            if (! $store instanceof \Illuminate\Contracts\Cache\LockProvider) {
+                throw new ArcaConfigurationException('El cache de la base tenant no ofrece bloqueos atómicos.');
+            }
+            // Force connection resolution now, before any reservation or ARCA request.
+            $database->getPdo();
+        } catch (ArcaConfigurationException $exception) {
+            throw $exception;
+        } catch (\Throwable $exception) {
+            throw new ArcaConfigurationException(
+                "No se pudo abrir la conexión de cache tenant [{$connection}]. Verificá que el tenant esté inicializado y tenga las tablas cache y cache_locks.",
+                previous: $exception,
+            );
+        }
     }
 
     private function validateConfig(): void
