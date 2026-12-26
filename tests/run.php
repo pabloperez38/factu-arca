@@ -1,0 +1,139 @@
+<?php
+
+declare(strict_types=1);
+
+require __DIR__.'/../src/Constants.php';
+require __DIR__.'/../src/Exceptions/ArcaException.php';
+require __DIR__.'/../src/Exceptions/ArcaConfigurationException.php';
+require __DIR__.'/../src/Exceptions/ArcaTransportException.php';
+require __DIR__.'/../src/Exceptions/ArcaSoapFaultException.php';
+require __DIR__.'/../src/Services/SoapTransport.php';
+require __DIR__.'/../src/Services/WsaaAuthenticator.php';
+require __DIR__.'/../src/Services/PadronService.php';
+require __DIR__.'/../src/ArcaClient.php';
+
+use LaPyme\Facturas\ArcaClient;
+use LaPyme\Facturas\Services\WsaaAuthenticator;
+
+$config = [
+    'tax_id' => '20123456786',
+    'certificate' => "-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----",
+    'private_key' => "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----",
+    'environment' => 'test',
+    'timeout' => 30,
+];
+$client = new ArcaClient($config, new WsaaAuthenticator($config));
+
+$cInvoice = $client->preview([
+    'issuer' => 'monotributo',
+    'salesPoint' => 3,
+    'to' => ['condition' => 'consumidor_final'],
+    'items' => [['amount' => 150_000]],
+]);
+if ($cInvoice['voucherType'] !== 11 || $cInvoice['request']['ImpTotal'] !== '1500.00') {
+    throw new RuntimeException('Falló la previsualización clase C.');
+}
+
+$aInvoice = $client->preview([
+    'issuer' => 'responsable_inscripto',
+    'salesPoint' => 3,
+    'to' => ['condition' => 'responsable_inscripto', 'cuit' => '20123456789'],
+    'items' => [['net' => 10_000, 'vat' => 21]],
+]);
+if ($aInvoice['voucherType'] !== 1 || $aInvoice['request']['ImpIVA'] !== '21.00') {
+    throw new RuntimeException('Falló la derivación de IVA clase A.');
+}
+if (($aInvoice['request']['Iva']['AlicIva'][0]['Id'] ?? null) !== 5) {
+    throw new RuntimeException('Falló el mapeo de alícuota IVA.');
+}
+
+$adjustedInvoice = $client->preview([
+    'issuer' => 'responsable_inscripto',
+    'salesPoint' => 3,
+    'to' => ['condition' => 'responsable_inscripto', 'cuit' => '20123456789'],
+    'items' => [['net' => 10_000, 'vat' => 21]],
+    'total' => 12_101,
+]);
+if ($adjustedInvoice['amounts']['vatAdjustment'] !== 1 || $adjustedInvoice['request']['ImpIVA'] !== '21.01') {
+    throw new RuntimeException('Falló la conciliación de un centavo por alícuota.');
+}
+
+$dateRejected = false;
+try {
+    $client->preview([
+        'issuer' => 'monotributo',
+        'salesPoint' => 3,
+        'to' => ['condition' => 'consumidor_final'],
+        'date' => '2000-01-01',
+        'items' => [['amount' => 100]],
+    ]);
+} catch (InvalidArgumentException) {
+    $dateRejected = true;
+}
+if (! $dateRejected) {
+    throw new RuntimeException('La validación de ventana de fechas no rechazó una fecha antigua.');
+}
+
+$qrUrl = $client->qrUrl([
+    'salesPoint' => 3,
+    'voucherType' => 6,
+    'number' => 41,
+    'date' => '2026-12-26',
+    'total' => 150_000,
+    'cae' => '12345678901234',
+    'document' => ['type' => 99, 'number' => '0'],
+]);
+parse_str((string) parse_url($qrUrl, PHP_URL_QUERY), $query);
+$payload = json_decode(base64_decode((string) ($query['p'] ?? ''), true) ?: '', true, flags: JSON_THROW_ON_ERROR);
+if (($payload['tipoDocRec'] ?? null) !== 99 || ($payload['nroDocRec'] ?? null) !== 0) {
+    throw new RuntimeException('El QR no incluye el documento del consumidor final.');
+}
+
+$soap = new LaPyme\Facturas\Services\SoapTransport($config);
+$envelopeBuilder = new ReflectionMethod($soap, 'buildEnvelope');
+$envelope = $envelopeBuilder->invoke($soap, '1.2', 'FECAESolicitar', 'http://ar.gov.afip.dif.FEV1/', [
+    'Auth' => ['Token' => 't', 'Sign' => 's', 'Cuit' => 20123456786],
+]);
+$xml = new DOMDocument();
+if (! $xml->loadXML($envelope) || ! str_contains($envelope, 'FECAESolicitar')) {
+    throw new RuntimeException('Falló la creación del envelope SOAP.');
+}
+
+$privateKey = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 2048]);
+$csr = openssl_csr_new(['commonName' => 'test'], $privateKey, ['digest_alg' => 'sha256']);
+$certificate = openssl_csr_sign($csr, null, $privateKey, 1, ['digest_alg' => 'sha256']);
+if (! $privateKey || ! $csr || ! $certificate
+    || ! openssl_pkey_export($privateKey, $privateKeyPem)
+    || ! openssl_x509_export($certificate, $certificatePem)) {
+    throw new RuntimeException('No se pudo preparar el certificado efímero de prueba.');
+}
+$signer = new ReflectionMethod(WsaaAuthenticator::class, 'signTicket');
+$cms = $signer->invoke(new WsaaAuthenticator($config), '<loginTicketRequest/>', $certificatePem, $privateKeyPem);
+$signedPath = tempnam(sys_get_temp_dir(), 'facturas-cms-test-');
+$signerCertificatePath = tempnam(sys_get_temp_dir(), 'facturas-cms-certificate-');
+if ($signedPath === false || $signerCertificatePath === false) {
+    throw new RuntimeException('No se pudieron crear temporales para verificar CMS.');
+}
+try {
+    $signedDer = base64_decode($cms, true);
+    if ($signedDer === false || file_put_contents($signedPath, $signedDer) === false
+        || file_put_contents($signerCertificatePath, $certificatePem) === false
+        || ! openssl_cms_verify(
+            $signedPath,
+            OPENSSL_CMS_BINARY | OPENSSL_CMS_NOVERIFY,
+            $signerCertificatePath,
+            [],
+            null,
+            null,
+            null,
+            null,
+            OPENSSL_ENCODING_DER,
+        )) {
+        throw new RuntimeException('La firma CMS generada no se pudo verificar.');
+    }
+} finally {
+    @unlink($signedPath);
+    @unlink($signerCertificatePath);
+}
+
+echo "OK: preview, importes, fechas, QR, SOAP y CMS WSAA\n";

@@ -1,0 +1,173 @@
+# factu-arca
+
+SDK de Laravel para integración directa con ARCA. No usa un proxy ni un
+servicio alojado. Requiere PHP 8.4 y Laravel 13.
+
+Esta primera versión del paquete incluye emisión doméstica por WSFE,
+previsualización, notas de crédito y débito vinculadas a comprobantes ordinarios,
+consulta de comprobantes, Padrón A5/A13, QR, autenticación WSAA y comandos
+Artisan. WSFEX (exportaciones) y WSMTXCA no están implementados en este paquete
+todavía.
+
+## Instalación desde GitHub
+
+Hasta que el paquete esté publicado en Packagist, agregá el repositorio VCS en
+el `composer.json` de la aplicación:
+
+```json
+{
+  "repositories": [
+    { "type": "vcs", "url": "https://github.com/pabloperez38/factu-arca" }
+  ]
+}
+```
+
+Instalá la rama principal:
+
+```bash
+composer require pabloperez38/factu-arca:dev-main
+php artisan vendor:publish --tag=facturas-config
+```
+
+Cuando haya una versión estable etiquetada, se podrá instalar con
+`composer require pabloperez38/factu-arca:^1.0`.
+
+Laravel descubre el proveedor automáticamente. Configurá `.env`:
+
+```dotenv
+ARCA_TAX_ID=20123456786
+ARCA_CERTIFICATE_PEM="-----BEGIN CERTIFICATE-----..."
+ARCA_PRIVATE_KEY_PEM="-----BEGIN PRIVATE KEY-----..."
+ARCA_ENVIRONMENT=test
+ARCA_TIMEOUT=30
+```
+
+Las claves privadas y certificados son secretos: no los subas al repositorio ni
+los incluyas en logs. Empezá en homologación (`test`).
+
+## Generar clave y CSR
+
+```bash
+php artisan facturas:init 20123456786 --environment=test
+```
+
+El comando escribe `arca-test.key` y `arca-test.csr` en el directorio actual.
+La clave privada no sale de la máquina. Presentá el CSR ante ARCA/AFIP y luego
+guardá el certificado PEM emitido en `ARCA_CERTIFICATE_PEM`.
+
+## Diagnóstico
+
+```bash
+php artisan facturas:check
+```
+
+Prueba configuración, WSAA y WSFE por separado, e indica la capa que falló.
+
+## Emitir
+
+Los importes son enteros en centavos. Para ARS 1.500,00, enviá `150000`.
+
+```php
+use LaPyme\Facturas\Facades\Facturas;
+
+$result = Facturas::issue([
+    'issuer' => 'monotributo',
+    'salesPoint' => 3,
+    'to' => ['condition' => 'consumidor_final'],
+    'items' => [['amount' => 150_000]],
+]);
+
+if ($result['kind'] === 'authorized') {
+    $voucher = $result['voucher'];
+    // Guardá coordenadas, CAE y QR con tu venta.
+} elseif ($result['kind'] === 'rejected') {
+    report($result['issues']);
+} else {
+    // Indeterminate: conciliá antes de volver a emitir.
+    report($result);
+}
+```
+
+Para responsables inscriptos, expresá cada ítem con `net` o `gross` y una
+alícuota `vat` (0, 2.5, 5, 10.5, 21 o 27). También se puede enviar un desglose
+revisado mediante `amounts`:
+
+```php
+$preview = Facturas::preview([
+    'issuer' => 'responsable_inscripto',
+    'salesPoint' => 3,
+    'to' => ['condition' => 'responsable_inscripto', 'cuit' => '20123456789'],
+    'items' => [['net' => 10_000, 'vat' => 21]],
+]);
+```
+
+`preview()` no autentica ni realiza I/O. `issue()` devuelve los resultados
+fiscales como `authorized`, `rejected` o `indeterminate`; los errores de
+configuración e input se lanzan antes de escribir.
+
+### Reintentos idempotentes
+
+Usá una clave estable por operación de negocio:
+
+```php
+$result = Facturas::issue($input, ['idempotencyKey' => 'venta:'.$sale->id]);
+```
+
+Las reservas y tickets WSAA se cifran con el encriptador de Laravel y se guardan
+en el cache store configurado. La emisión con clave toma un lock por secuencia,
+persiste el número antes del envío y concilia un reintento con `FECompConsultar`.
+Configurá un cache compartido con locks para coordinar varios workers; no limpies
+las reservas mientras haya emisiones sin conciliar. `recover($key)` consulta una
+reserva sin emitir de nuevo. Estas garantías cubren los procesos que comparten
+el mismo cache store.
+
+## Notas de crédito y débito
+
+Las notas vinculadas consultan el original y derivan su clase. Una nota de
+crédito puede ser parcial (`items` o `amounts`) o total (`all => true`):
+
+```php
+$creditNote = Facturas::issueCreditNote([
+    'for' => ['salesPoint' => 3, 'voucherType' => 11, 'number' => 41],
+    'items' => [['amount' => 50_000]],
+], ['idempotencyKey' => 'devolucion:'.$refund->id]);
+```
+
+Las notas de débito requieren `items` o `amounts` explícitos. Las notas por
+período, FCE y asociaciones múltiples no están incluidas en esta versión.
+
+## Padrón y QR
+
+```php
+$taxpayer = Facturas::padron()->getTaxpayerDetails('20123456786');
+$condition = $taxpayer['condition'] ?? null;
+
+$qr = Facturas::qrUrl([
+    'salesPoint' => 3,
+    'voucherType' => 6,
+    'number' => 41,
+    'date' => '2026-12-26',
+    'total' => 150_000,
+    'cae' => '12345678901234',
+    'document' => ['type' => 99, 'number' => '0'],
+]);
+```
+
+El Padrón devuelve `null` cuando ARCA indica que no existe el contribuyente.
+`condition` se incluye solo cuando las inscripciones activas permiten inferir
+una única condición de IVA.
+
+## Referencias exportadas
+
+`LaPyme\Facturas\Constants` provee `VOUCHER_TYPES`, `DOCUMENT_TYPES`,
+`RECEIVER_VAT_CONDITIONS`, `CONCEPT_TYPES` y `VAT_RATES`.
+
+## Desarrollo local
+
+```bash
+composer validate --no-check-publish
+composer test
+```
+
+No ejecutar pruebas de emisión contra homologación o producción: una
+autorización exitosa crea un comprobante fiscal real.
