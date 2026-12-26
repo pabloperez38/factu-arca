@@ -51,6 +51,48 @@ if ($reservationKey->invoke($tenantAClient, 'sale:1') === $reservationKey->invok
     throw new RuntimeException('Las reservas y secuencias de dos tenants deben quedar aisladas.');
 }
 
+$recoveryMatcher = new ReflectionMethod(ArcaClient::class, 'matchesRecoveredVoucher');
+$preparedForRecovery = [
+    'date' => '2026-12-26',
+    'header' => [
+        'concept' => 1,
+        'documentType' => 80,
+        'documentNumber' => '20123456789',
+        'receiverVatConditionId' => 1,
+    ],
+    'currencyId' => 'PES',
+    'exchangeRate' => '1',
+    'amounts' => ['sentTotal' => 12100],
+    'detail' => [
+        'ImpNeto' => '100.00',
+        'ImpIVA' => '21.00',
+        'ImpOpEx' => '0.00',
+        'ImpTotConc' => '0.00',
+        'ImpTrib' => '0.00',
+    ],
+];
+$recordForRecovery = ['salesPoint' => 3, 'voucherType' => 1, 'number' => 9];
+$foundForRecovery = [
+    'salesPoint' => 3, 'voucherType' => 1, 'number' => 9,
+    'date' => '2026-12-26', 'concept' => 1,
+    'documentType' => 80, 'documentNumber' => '20123456789',
+    'receiverVatConditionId' => 1, 'currencyId' => 'PES',
+    'exchangeRate' => '1', 'totalAmount' => 12100,
+    'netAmount' => 10000, 'vatAmount' => 2100,
+    'exemptAmount' => 0, 'untaxedAmount' => 0, 'taxAmount' => 0,
+];
+if (! $recoveryMatcher->invoke($client = new ArcaClient($config, new WsaaAuthenticator($config)), $foundForRecovery, $recordForRecovery, $preparedForRecovery)) {
+    throw new RuntimeException('La recuperación debe aceptar un comprobante fiscal idéntico.');
+}
+$wrongReceiver = [...$foundForRecovery, 'documentNumber' => '20111111118'];
+if ($recoveryMatcher->invoke($client, $wrongReceiver, $recordForRecovery, $preparedForRecovery)) {
+    throw new RuntimeException('La recuperación no debe aceptar un CUIT receptor diferente.');
+}
+$wrongTotal = [...$foundForRecovery, 'totalAmount' => 12101];
+if ($recoveryMatcher->invoke($client, $wrongTotal, $recordForRecovery, $preparedForRecovery)) {
+    throw new RuntimeException('La recuperación no debe aceptar un importe total diferente.');
+}
+
 $client = new ArcaClient($config, new WsaaAuthenticator($config));
 
 $cInvoice = $client->preview([
