@@ -206,30 +206,9 @@ final class ArcaClient
             throw new \InvalidArgumentException('idempotencyKey debe tener entre 1 y 255 caracteres.');
         }
         if ($idempotencyKey === null) {
-            throw new \\InvalidArgumentException(
+            throw new \InvalidArgumentException(
                 'idempotencyKey es obligatorio para emitir comprobantes. Usá una clave estable por operación comercial y reutilizala en cada reintento.'
             );
-        }
-        if ($idempotencyKey === null) {
-            $number = isset($options['number'])
-                ? $this->positiveInteger($options['number'], 'number')
-                : $this->lastAuthorized([
-                    'salesPoint' => $prepared['salesPoint'],
-                    'voucherType' => $prepared['voucherType'],
-                ], $options) + 1;
-
-            $outcome = $this->authorize($prepared, $number, $options);
-            if ($outcome['kind'] !== 'indeterminate') {
-                return $outcome;
-            }
-
-            return $this->reconcileReservation([
-                'salesPoint' => $prepared['salesPoint'],
-                'voucherType' => $prepared['voucherType'],
-                'number' => $number,
-                'prepared' => $prepared,
-                'representedTaxId' => (string) ($options['representedTaxId'] ?? $this->config['tax_id']),
-            ], $options);
         }
 
         $sequenceLock = ($this->config['cache_prefix'] ?? 'facturas:').'sequence:'.hash('sha256', implode('|', [
