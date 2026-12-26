@@ -356,7 +356,10 @@ final class ArcaClient
 
     private function reconcileReservation(array $record, array $options): array
     {
-        $options['representedTaxId'] ??= $record['representedTaxId'] ?? $this->config['tax_id'];
+        // Always reconcile under the CUIT captured when this reservation was
+        // created. A caller must not be able to redirect recovery to another
+        // represented taxpayer.
+        $options['representedTaxId'] = (string) ($record['representedTaxId'] ?? $this->config['tax_id']);
         $coordinates = [
             'salesPoint' => (int) $record['salesPoint'],
             'voucherType' => (int) $record['voucherType'],
@@ -387,10 +390,18 @@ final class ArcaClient
             && (int) ($found['salesPoint'] ?? 0) === (int) $record['salesPoint']
             && (int) ($found['number'] ?? 0) === (int) $record['number']
             && (string) ($found['date'] ?? '') === (string) $prepared['date']
+            && (int) ($found['concept'] ?? -1) === (int) $prepared['header']['concept']
             && (int) ($found['documentType'] ?? -1) === (int) $prepared['header']['documentType']
             && (string) ($found['documentNumber'] ?? '') === (string) $prepared['header']['documentNumber']
+            && (int) ($found['receiverVatConditionId'] ?? -1) === (int) $prepared['header']['receiverVatConditionId']
             && (string) ($found['currencyId'] ?? '') === (string) $prepared['currencyId']
-            && $this->pesosToMinor($raw['ImpTotal'] ?? 0) === (int) $prepared['amounts']['sentTotal'];
+            && (float) ($found['exchangeRate'] ?? 0) === (float) $prepared['exchangeRate']
+            && (int) ($found['totalAmount'] ?? -1) === (int) $prepared['amounts']['sentTotal']
+            && (int) ($found['netAmount'] ?? -1) === (int) ($prepared['detail']['ImpNeto'] * 100)
+            && (int) ($found['vatAmount'] ?? -1) === (int) ($prepared['detail']['ImpIVA'] * 100)
+            && (int) ($found['exemptAmount'] ?? -1) === (int) ($prepared['detail']['ImpOpEx'] * 100)
+            && (int) ($found['untaxedAmount'] ?? -1) === (int) ($prepared['detail']['ImpTotConc'] * 100)
+            && (int) ($found['taxAmount'] ?? -1) === (int) ($prepared['detail']['ImpTrib'] * 100);
         if (! $matches) {
             return [
                 'kind' => 'conflict',
