@@ -1401,7 +1401,7 @@ final class ArcaClient
         }
 
         $store = Cache::store($storeName)->getStore();
-        if (! $store instanceof \\Illuminate\\Contracts\\Cache\\LockProvider) {
+        if (! $store instanceof \Illuminate\Contracts\Cache\LockProvider) {
             throw new ArcaConfigurationException(
                 "El cache store [{$storeName}] no implementa bloqueos atómicos; no se puede emitir de forma segura."
             );
