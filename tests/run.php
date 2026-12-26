@@ -95,6 +95,21 @@ if ($recoveryMatcher->invoke($client, $wrongTotal, $recordForRecovery, $prepared
 
 $client = new ArcaClient($config, new WsaaAuthenticator($config));
 
+$missingIdempotencyRejected = false;
+try {
+    $client->issue([
+        'issuer' => 'monotributo',
+        'salesPoint' => 3,
+        'to' => ['condition' => 'consumidor_final'],
+        'items' => [['amount' => 150_000]],
+    ]);
+} catch (InvalidArgumentException $exception) {
+    $missingIdempotencyRejected = str_contains($exception->getMessage(), 'idempotencyKey es obligatorio');
+}
+if (! $missingIdempotencyRejected) {
+    throw new RuntimeException('La emisión debe exigir una clave de idempotencia.');
+}
+
 $cInvoice = $client->preview([
     'issuer' => 'monotributo',
     'salesPoint' => 3,
