@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace LaPyme\Facturas;
+namespace Pabloperez38\Facturas;
 
-use LaPyme\Facturas\Exceptions\ArcaConfigurationException;
-use LaPyme\Facturas\Services\WsaaAuthenticator;
+use Pabloperez38\Facturas\Exceptions\ArcaConfigurationException;
+use Pabloperez38\Facturas\Services\WsaaAuthenticator;
 
 /**
  * Creates an isolated ARCA client for one tenant.

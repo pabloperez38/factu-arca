@@ -33,16 +33,16 @@
   },
   "autoload": {
     "psr-4": {
-      "LaPyme\\Facturas\\": "src/"
+      "Pabloperez38\\Facturas\\": "src/"
     }
   },
   "extra": {
     "laravel": {
       "providers": [
-        "LaPyme\\Facturas\\FacturasServiceProvider"
+        "Pabloperez38\\Facturas\\FacturasServiceProvider"
       ],
       "aliases": {
-        "Facturas": "LaPyme\\Facturas\\Facades\\Facturas"
+        "Facturas": "Pabloperez38\\Facturas\\Facades\\Facturas"
       }
     }
   },

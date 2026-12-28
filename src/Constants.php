@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace LaPyme\Facturas;
+namespace Pabloperez38\Facturas;
 
 final class Constants
 {

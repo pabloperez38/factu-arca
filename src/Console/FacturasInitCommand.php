@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace LaPyme\Facturas\Console;
+namespace Pabloperez38\Facturas\Console;
 
 use Illuminate\Console\Command;
 

@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace LaPyme\Facturas\Facades;
+namespace Pabloperez38\Facturas\Facades;
 
 use Illuminate\Support\Facades\Facade;
-use LaPyme\Facturas\ArcaClient;
+use Pabloperez38\Facturas\ArcaClient;
 
 /**
  * @method static array issue(array $input, array $options = [])
@@ -16,7 +16,7 @@ use LaPyme\Facturas\ArcaClient;
  * @method static array|null lookup(array $coordinates, array $options = [])
  * @method static int lastAuthorized(array $sequence, array $options = [])
  * @method static array check()
- * @method static \LaPyme\Facturas\Services\PadronService padron()
+ * @method static \Pabloperez38\Facturas\Services\PadronService padron()
  * @method static string qrUrl(array $voucher)
  * @method static array qrPayload(array $voucher)
  * @method static array config()
