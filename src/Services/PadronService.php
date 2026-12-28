@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace LaPyme\Facturas\Services;
+namespace Pabloperez38\Facturas\Services;
 
-use LaPyme\Facturas\Exceptions\ArcaSoapFaultException;
+use Pabloperez38\Facturas\Exceptions\ArcaSoapFaultException;
 
 final class PadronService
 {
