@@ -78,14 +78,7 @@ final class SoapTransport
                 ->post($endpoint);
         } catch (\Throwable $exception) {
             throw new ArcaTransportException(
-                sprintf(
-                    'Falló la conexión con ARCA (%s:%s). Error original: %s. Archivo: %s:%d',
-                    $service,
-                    $operation,
-                    $exception->getMessage(),
-                    $exception->getFile(),
-                    $exception->getLine()
-                ),
+                "Falló la conexión con ARCA ({$service}:{$operation}).",
                 previous: $exception,
             );
         }
@@ -125,13 +118,6 @@ final class SoapTransport
         } finally {
             libxml_clear_errors();
             libxml_use_internal_errors($previous);
-        }
-
-        if ($service === 'padron-a5') {
-            file_put_contents(
-                storage_path('logs/arca-padron-response.html'),
-                $responseXml
-            );
         }
 
         $xpath = new \DOMXPath($document);
