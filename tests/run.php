@@ -16,6 +16,7 @@ require __DIR__.'/../src/ArcaClientFactory.php';
 use LaPyme\Facturas\ArcaClient;
 use LaPyme\Facturas\ArcaClientFactory;
 use LaPyme\Facturas\Exceptions\ArcaConfigurationException;
+use LaPyme\Facturas\Services\SoapTransport;
 use LaPyme\Facturas\Services\WsaaAuthenticator;
 
 $config = [
@@ -26,7 +27,7 @@ $config = [
     'timeout' => 30,
 ];
 
-$factory = new ArcaClientFactory();
+$factory = new ArcaClientFactory;
 foreach ([
     ['', [], 'El identificador vacío del tenant debe rechazarse.'],
     ['tenant-a', [], 'Las credenciales incompletas del tenant deben rechazarse.'],
@@ -38,7 +39,6 @@ foreach ([
         // Expected validation before any Laravel config or network access.
     }
 }
-
 
 $tenantAConfig = [...$config, 'cache_prefix' => 'facturas:tenant:'.hash('sha256', 'tenant-a').':'];
 $tenantBConfig = [...$config, 'cache_prefix' => 'facturas:tenant:'.hash('sha256', 'tenant-b').':'];
@@ -175,14 +175,61 @@ if (($payload['tipoDocRec'] ?? null) !== 99 || ($payload['nroDocRec'] ?? null) !
     throw new RuntimeException('El QR no incluye el documento del consumidor final.');
 }
 
-$soap = new LaPyme\Facturas\Services\SoapTransport($config);
+$soap = new SoapTransport($config);
 $envelopeBuilder = new ReflectionMethod($soap, 'buildEnvelope');
-$envelope = $envelopeBuilder->invoke($soap, '1.2', 'FECAESolicitar', 'http://ar.gov.afip.dif.FEV1/', [
+$envelope = $envelopeBuilder->invoke($soap, 'wsfe', '1.2', 'FECAESolicitar', 'http://ar.gov.afip.dif.FEV1/', [
     'Auth' => ['Token' => 't', 'Sign' => 's', 'Cuit' => 20123456786],
 ]);
-$xml = new DOMDocument();
+$xml = new DOMDocument;
 if (! $xml->loadXML($envelope) || ! str_contains($envelope, 'FECAESolicitar')) {
     throw new RuntimeException('Falló la creación del envelope SOAP.');
+}
+
+$padronEnvelope = $envelopeBuilder->invoke(
+    $soap,
+    'padron-a5',
+    '1.1',
+    'getPersona_v2',
+    'http://a5.soap.ws.server.puc.sr/',
+    [
+        'token' => 't',
+        'sign' => 's',
+        'cuitRepresentada' => 20123456786,
+        'idPersona' => 20275293556,
+    ],
+);
+$padronXml = new DOMDocument;
+if (! $padronXml->loadXML($padronEnvelope)) {
+    throw new RuntimeException('Falló la creación del envelope SOAP de Padrón.');
+}
+$padronXpath = new DOMXPath($padronXml);
+$padronOperation = $padronXpath->query('//*[local-name()="getPersona_v2"]')->item(0);
+if (! $padronOperation instanceof DOMElement
+    || $padronOperation->namespaceURI !== 'http://a5.soap.ws.server.puc.sr/') {
+    throw new RuntimeException('La operación de Padrón debe conservar su namespace.');
+}
+foreach (['token', 'sign', 'cuitRepresentada', 'idPersona'] as $parameter) {
+    $parameterNode = $padronXpath->query('//*[local-name()="'.$parameter.'"]')->item(0);
+    if (! $parameterNode instanceof DOMElement || $parameterNode->namespaceURI !== null) {
+        throw new RuntimeException("El parámetro SOAP {$parameter} debe quedar sin namespace.");
+    }
+}
+
+$ticketBuilder = new ReflectionMethod(WsaaAuthenticator::class, 'loginTicket');
+$ticketXml = new DOMDocument;
+if (! $ticketXml->loadXML($ticketBuilder->invoke(new WsaaAuthenticator($config), 'ws_sr_constancia_inscripcion'))) {
+    throw new RuntimeException('Falló la creación del TRA de WSAA.');
+}
+$ticketXpath = new DOMXPath($ticketXml);
+$uniqueId = $ticketXpath->query('//*[local-name()="uniqueId"]')->item(0)?->textContent;
+if (! is_string($uniqueId) || ! ctype_digit($uniqueId) || (int) $uniqueId > 4_294_967_295) {
+    throw new RuntimeException('El uniqueId del TRA debe caber en un unsignedInt de 32 bits.');
+}
+foreach (['generationTime', 'expirationTime'] as $timestamp) {
+    $value = $ticketXpath->query('//*[local-name()="'.$timestamp.'"]')->item(0)?->textContent;
+    if (! is_string($value) || ! str_ends_with($value, '-03:00')) {
+        throw new RuntimeException("El campo {$timestamp} del TRA debe usar el offset -03:00.");
+    }
 }
 
 $privateKey = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 2048]);

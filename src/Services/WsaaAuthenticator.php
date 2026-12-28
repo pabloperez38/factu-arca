@@ -6,8 +6,9 @@ namespace LaPyme\Facturas\Services;
 
 use Illuminate\Cache\DatabaseStore;
 use Illuminate\Cache\Repository;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
 use LaPyme\Facturas\Exceptions\ArcaConfigurationException;
 use LaPyme\Facturas\Exceptions\ArcaSoapFaultException;
 
@@ -16,9 +17,7 @@ final class WsaaAuthenticator
     /** @var array<string, array{token: string, sign: string, expiresAt: int}> */
     private array $memory = [];
 
-    public function __construct(private readonly array $config)
-    {
-    }
+    public function __construct(private readonly array $config) {}
 
     /** @return array{token: string, sign: string, expiresAt: int} */
     public function credentials(string $service, bool $forceRefresh = false): array
@@ -56,6 +55,7 @@ final class WsaaAuthenticator
         }
 
         $lock = $cache->lock($key.':lock', 60);
+
         return $lock->block(10, function () use ($cache, $key, $service, $certificate, $privateKey, $forceRefresh): array {
             if (! $forceRefresh) {
                 $stored = $this->readStored($cache, $key);
@@ -85,6 +85,7 @@ final class WsaaAuthenticator
 
             $ttl = max(1, $credentials['expiresAt'] - time() - 60);
             $cache->put($key, Crypt::encryptString(json_encode($credentials, JSON_THROW_ON_ERROR)), $ttl);
+
             return $this->memory[$key] = $credentials;
         });
     }
@@ -99,7 +100,7 @@ final class WsaaAuthenticator
             throw new \RuntimeException('La respuesta de WSAA no incluyó loginCmsReturn.');
         }
 
-        $document = new \DOMDocument();
+        $document = new \DOMDocument;
         $previous = libxml_use_internal_errors(true);
         try {
             if (stripos($ticketXml, '<!DOCTYPE') !== false
@@ -126,9 +127,14 @@ final class WsaaAuthenticator
     private function loginTicket(string $service): string
     {
         $now = time();
-        $start = gmdate('Y-m-d\TH:i:s\Z', $now - 300);
-        $end = gmdate('Y-m-d\TH:i:s\Z', $now + 300);
-        $id = (string) ((int) floor(microtime(true) * 1_000_000));
+        $timezone = new \DateTimeZone('America/Argentina/Buenos_Aires');
+        $start = (new \DateTimeImmutable('@'.($now - 300)))
+            ->setTimezone($timezone)
+            ->format('Y-m-d\TH:i:sP');
+        $end = (new \DateTimeImmutable('@'.($now + 300)))
+            ->setTimezone($timezone)
+            ->format('Y-m-d\TH:i:sP');
+        $id = (string) random_int(0, 4_294_967_295);
 
         return '<?xml version="1.0" encoding="UTF-8"?>'
             .'<loginTicketRequest version="1.0"><header><uniqueId>'.$id.'</uniqueId>'
@@ -185,8 +191,9 @@ final class WsaaAuthenticator
 
         try {
             $decoded = json_decode(Crypt::decryptString($encrypted), true, flags: JSON_THROW_ON_ERROR);
-        } catch (\Illuminate\Contracts\Encryption\DecryptException|\JsonException) {
+        } catch (DecryptException|\JsonException) {
             $cache->forget($key);
+
             return null;
         }
 
