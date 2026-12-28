@@ -56,7 +56,7 @@ tenant y sus credenciales obtenidas desde el almacenamiento aislado de ese
 comercio:
 
 ```php
-use LaPyme\\Facturas\\ArcaClientFactory;
+use Pabloperez38\\Facturas\\ArcaClientFactory;
 
 $client = app(ArcaClientFactory::class)->forTenant(
     tenantId: (string) tenant()->getTenantKey(),
@@ -123,7 +123,7 @@ Prueba configuración, WSAA y WSFE por separado, e indica la capa que falló.
 Los importes son enteros en centavos. Para ARS 1.500,00, enviá `150000`.
 
 ```php
-use LaPyme\Facturas\Facades\Facturas;
+use Pabloperez38\Facturas\Facades\Facturas;
 
 $result = Facturas::issue([
     'issuer' => 'monotributo',
@@ -215,7 +215,7 @@ una única condición de IVA.
 
 ## Referencias exportadas
 
-`LaPyme\Facturas\Constants` provee `VOUCHER_TYPES`, `DOCUMENT_TYPES`,
+`Pabloperez38\Facturas\Constants` provee `VOUCHER_TYPES`, `DOCUMENT_TYPES`,
 `RECEIVER_VAT_CONDITIONS`, `CONCEPT_TYPES` y `VAT_RATES`.
 
 ## Desarrollo local
