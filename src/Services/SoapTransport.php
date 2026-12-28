@@ -2,12 +2,12 @@
 
 declare(strict_types=1);
 
-namespace LaPyme\Facturas\Services;
+namespace Pabloperez38\Facturas\Services;
 
 use Illuminate\Support\Facades\Http;
-use LaPyme\Facturas\Exceptions\ArcaConfigurationException;
-use LaPyme\Facturas\Exceptions\ArcaSoapFaultException;
-use LaPyme\Facturas\Exceptions\ArcaTransportException;
+use Pabloperez38\Facturas\Exceptions\ArcaConfigurationException;
+use Pabloperez38\Facturas\Exceptions\ArcaSoapFaultException;
+use Pabloperez38\Facturas\Exceptions\ArcaTransportException;
 
 final class SoapTransport
 {
