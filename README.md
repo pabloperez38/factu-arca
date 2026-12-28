@@ -32,7 +32,13 @@ php artisan vendor:publish --tag=facturas-config
 Cuando haya una versión estable etiquetada, se podrá instalar con
 `composer require pabloperez38/factu-arca:^1.0`.
 
-Laravel descubre el proveedor automáticamente. Configurá `.env`:
+Laravel registra el Service Provider mediante **Package Auto-Discovery**.
+No necesitás agregarlo manualmente en `config/app.php`.
+
+### Configuración para una instalación de un solo CUIT
+
+Si la aplicación trabaja con un único contribuyente, podés configurar las
+credenciales en el archivo `.env`:
 
 ```dotenv
 ARCA_TAX_ID=20123456786
@@ -42,8 +48,14 @@ ARCA_ENVIRONMENT=test
 ARCA_TIMEOUT=30
 ```
 
-Las claves privadas y certificados son secretos: no los subas al repositorio ni
-los incluyas en logs. Empezá en homologación (`test`).
+Esta configuración es global para la aplicación. No la uses para guardar las
+credenciales de varios comercios: las variables de entorno no se aíslan por
+tenant. En instalaciones multitenant, seguí el apartado siguiente y almacená
+las credenciales separadas para cada comercio.
+
+No subas archivos `.env`, certificados ni claves privadas al repositorio.
+Tampoco incluyas credenciales PEM en logs, excepciones, vistas o respuestas.
+Empezá en homologación (`test`).
 
 ## Uso en aplicaciones multitenant
 
@@ -81,8 +93,37 @@ $result = $client->issue($input, [
 
 La fábrica no guarda clientes ni credenciales entre llamadas. Los certificados
 y claves privadas deben obtenerse desde la configuración fiscal almacenada en
-la base de datos del tenant activo y pasarse a la fábrica en cada resolución.
-No se guardan en el cache ni se comparten entre comercios.
+el almacenamiento aislado del tenant activo y pasarse a la fábrica en cada
+resolución. El SDK no persiste estas credenciales ni cifra los campos de tu
+modelo: esa responsabilidad corresponde a la aplicación que lo integra.
+
+Por ejemplo, en Laravel podés cifrar los campos sensibles mediante encrypted
+casts en el modelo de configuración fiscal:
+
+```php
+use Illuminate\Database\Eloquent\Model;
+
+class ConfiguracionArca extends Model
+{
+    protected function casts(): array
+    {
+        return [
+            'certificado' => 'encrypted',
+            'clave_privada' => 'encrypted',
+        ];
+    }
+}
+```
+
+Guardá ambos valores PEM en columnas `TEXT` o `LONGTEXT` (el cifrado aumenta
+su longitud). Al leer el modelo, Laravel descifra automáticamente los atributos;
+pasá esos valores ya descifrados a `forTenant()`. La conexión tenant de Stancl
+debe estar inicializada tanto al guardar como al recuperar el modelo. Protegé
+también la clave `APP_KEY`, los backups y los permisos de acceso: sin la misma
+`APP_KEY` no podrás descifrar los valores almacenados.
+
+El SDK no guarda los certificados ni las claves privadas en el cache. El ticket
+WSAA sí se almacena cifrado en el cache de la base de datos del tenant.
 
 El SDK crea su propio `DatabaseStore` usando directamente la conexión `tenant`
 activa de Stancl. No utiliza el cache global de Laravel ni cambia su configuración,
