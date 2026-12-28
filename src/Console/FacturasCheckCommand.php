@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace LaPyme\Facturas\Console;
+namespace Pabloperez38\Facturas\Console;
 
 use Illuminate\Console\Command;
-use LaPyme\Facturas\ArcaClient;
-use LaPyme\Facturas\Exceptions\ArcaConfigurationException;
+use Pabloperez38\Facturas\ArcaClient;
+use Pabloperez38\Facturas\Exceptions\ArcaConfigurationException;
 
 final class FacturasCheckCommand extends Command
 {
