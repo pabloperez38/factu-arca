@@ -101,7 +101,7 @@ Por ejemplo, en Laravel podés cifrar los campos sensibles mediante encrypted
 casts en el modelo de configuración fiscal:
 
 ```php
-use Illuminate\\Database\\Eloquent\\Model;
+use Illuminate\Database\Eloquent\Model;
 
 class ConfiguracionArca extends Model
 {
