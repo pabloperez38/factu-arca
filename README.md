@@ -56,7 +56,7 @@ tenant y sus credenciales obtenidas desde el almacenamiento aislado de ese
 comercio:
 
 ```php
-use Pabloperez38\\Facturas\\ArcaClientFactory;
+use Pabloperez38\Facturas\ArcaClientFactory;
 
 $client = app(ArcaClientFactory::class)->forTenant(
     tenantId: (string) tenant()->getTenantKey(),
@@ -84,10 +84,9 @@ y claves privadas deben obtenerse desde la configuración fiscal almacenada en
 la base de datos del tenant activo y pasarse a la fábrica en cada resolución.
 No se guardan en el cache ni se comparten entre comercios.
 
-El SDK crea su propio `DatabaseStore` usando directamente la conexión indicada
-por `cache_connection` (por defecto, `tenant`, la conexión activa de Stancl).
-No utiliza el cache global de Laravel ni cambia su configuración, por lo que
-no deriva accidentalmente hacia la base central en workers persistentes.
+El SDK crea su propio `DatabaseStore` usando directamente la conexión `tenant`
+activa de Stancl. No utiliza el cache global de Laravel ni cambia su configuración,
+por lo que no deriva accidentalmente hacia la base central en workers persistentes.
 
 Las tablas `cache` y `cache_locks` deben existir en **cada base de datos tenant**.
 Crealas mediante migraciones Laravel dentro de `database/migrations/tenant` y
@@ -130,7 +129,7 @@ $result = Facturas::issue([
     'salesPoint' => 3,
     'to' => ['condition' => 'consumidor_final'],
     'items' => [['amount' => 150_000]],
-]);
+], ['idempotencyKey' => 'venta:2026-000123']);
 
 if ($result['kind'] === 'authorized') {
     $voucher = $result['voucher'];
@@ -177,6 +176,41 @@ queda indeterminado, recuperá la operación con `recover($key)` antes de
 intentar cualquier nueva emisión. No limpies las tablas mientras existan
 operaciones sin conciliar.
 
+### Consultar y recuperar comprobantes
+
+El cliente permite consultar un comprobante ya registrado en ARCA y consultar
+el último número autorizado para un punto de venta y tipo de comprobante:
+
+```php
+$voucher = Facturas::lookup([
+    'salesPoint' => 3,
+    'voucherType' => 6,
+    'number' => 41,
+]);
+
+$lastNumber = Facturas::lastAuthorized([
+    'salesPoint' => 3,
+    'voucherType' => 6,
+]);
+```
+
+`lookup()` devuelve `null` si ARCA informa que el comprobante no existe.
+En caso contrario devuelve sus datos normalizados, incluidos fecha, receptor,
+moneda, importes y CAE cuando estén disponibles.
+
+Si `issue()` devuelve `indeterminate`, no vuelvas a emitir con una clave nueva.
+Primero recuperá la operación usando exactamente la misma clave de idempotencia:
+
+```php
+$result = Facturas::recover('venta:2026-000123');
+```
+
+La recuperación consulta ARCA y compara los datos fiscales del comprobante con
+la reserva original. Puede devolver `authorized`, `rejected`, `conflict` o
+mantener el resultado `indeterminate` si todavía no se puede conciliar.
+Conservá la misma clave y no borres las tablas de cache mientras haya operaciones
+sin resolver.
+
 ## Notas de crédito y débito
 
 Las notas vinculadas consultan el original y derivan su clase. Una nota de
@@ -212,6 +246,56 @@ $qr = Facturas::qrUrl([
 El Padrón devuelve `null` cuando ARCA indica que no existe el contribuyente.
 `condition` se incluye solo cuando las inscripciones activas permiten inferir
 una única condición de IVA.
+
+### Consulta de CUIT por documento
+
+Además de consultar los datos de un CUIT mediante Padrón A5, el servicio permite
+buscar CUIT asociados a un número de documento mediante Padrón A13:
+
+```php
+$matches = Facturas::padron()->getTaxIdByDocument('30123456');
+
+$taxIds = $matches['taxIds'] ?? [];
+```
+
+`getTaxpayerDetails()` devuelve `null` cuando ARCA informa que la persona no
+existe. Cuando hay datos, devuelve una estructura normalizada con `taxId`,
+`personType`, `name`, `address`, `condition`, `taxes`, `activities`,
+`errors` y la respuesta original en `raw`. La condición de IVA se informa
+solo cuando puede inferirse sin ambigüedad a partir de las inscripciones.
+
+`getTaxIdByDocument()` devuelve `null` si no hay coincidencias o un array con
+`taxIds` y `raw` cuando ARCA devuelve resultados. La consulta utiliza el
+servicio WSAA `ws_sr_padron_a13`; la consulta de datos fiscales utiliza
+`ws_sr_constancia_inscripcion`.
+
+### API principal
+
+| Método | Función |
+|---|---|
+| `preview($input)` | Calcula y valida el comprobante sin autenticar ni conectarse a ARCA. |
+| `issue($input, $options)` | Emite una factura A, B o C mediante WSFE. Exige `idempotencyKey`. |
+| `issueCreditNote($input, $options)` | Emite una nota de crédito vinculada a un comprobante original. |
+| `issueDebitNote($input, $options)` | Emite una nota de débito vinculada a un comprobante original. |
+| `lookup($coordinates, $options)` | Consulta un comprobante en ARCA. |
+| `lastAuthorized($sequence, $options)` | Consulta el último número autorizado. |
+| `recover($idempotencyKey, $options)` | Concilia una emisión cuyo resultado quedó indeterminado. |
+| `check()` | Diagnostica autenticación WSAA y disponibilidad WSFE. |
+| `padron()` | Devuelve el servicio de consultas de Padrón A5 y A13. |
+| `qrPayload($voucher)` / `qrUrl($voucher)` | Construye los datos o la URL del QR fiscal. |
+
+### Alcance de esta versión
+
+- **Incluido:** WSFE para comprobantes domésticos A, B y C; consulta de
+  comprobantes; último número autorizado; notas de crédito y débito vinculadas
+  a comprobantes ordinarios; autenticación WSAA; Padrón A5 y A13; QR fiscal;
+  previsualización y comandos Artisan.
+- **Limitaciones:** las notas se limitan a comprobantes ordinarios A, B y C.
+  Las notas por período, FCE, asociaciones múltiples, WSFEX (exportaciones) y
+  WSMTXCA no están implementados.
+- **Importante:** el SDK no ejecuta una emisión real durante `preview()`.
+  `issue()` sí puede crear un comprobante fiscal autorizado; probalo primero
+  en homologación y no uses datos ficticios en producción.
 
 ## Referencias exportadas
 
