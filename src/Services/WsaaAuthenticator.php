@@ -2,15 +2,15 @@
 
 declare(strict_types=1);
 
-namespace LaPyme\Facturas\Services;
+namespace Pabloperez38\Facturas\Services;
 
 use Illuminate\Cache\DatabaseStore;
 use Illuminate\Cache\Repository;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
-use LaPyme\Facturas\Exceptions\ArcaConfigurationException;
-use LaPyme\Facturas\Exceptions\ArcaSoapFaultException;
+use Pabloperez38\Facturas\Exceptions\ArcaConfigurationException;
+use Pabloperez38\Facturas\Exceptions\ArcaSoapFaultException;
 
 final class WsaaAuthenticator
 {
