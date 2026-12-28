@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace LaPyme\Facturas\Services;
 
 use Illuminate\Support\Facades\Http;
+use LaPyme\Facturas\Exceptions\ArcaConfigurationException;
 use LaPyme\Facturas\Exceptions\ArcaSoapFaultException;
 use LaPyme\Facturas\Exceptions\ArcaTransportException;
-use LaPyme\Facturas\Exceptions\ArcaConfigurationException;
 
 final class SoapTransport
 {
@@ -38,12 +38,10 @@ final class SoapTransport
         ],
     ];
 
-    public function __construct(private readonly array $config)
-    {
-    }
+    public function __construct(private readonly array $config) {}
 
     /**
-     * @param array<string, mixed> $body
+     * @param  array<string, mixed>  $body
      * @return array<string, mixed>|string|null
      */
     public function execute(string $service, string $operation, array $body): array|string|null
@@ -60,16 +58,18 @@ final class SoapTransport
 
         $namespace = $serviceConfig['namespace'];
         $soapVersion = $serviceConfig['soap_version'];
-        $xml = $this->buildEnvelope($soapVersion, $operation, $namespace, $body);
-        $action = $namespace.$operation;
+        $xml = $this->buildEnvelope($service, $soapVersion, $operation, $namespace, $body);
+
+        $action = $namespace . $operation;
         $headers = $soapVersion === '1.2'
-            ? ['Content-Type' => 'application/soap+xml; charset=utf-8; action="'.$action.'"']
+            ? ['Content-Type' => 'application/soap+xml; charset=utf-8; action="' . $action . '"']
             : ['Content-Type' => 'text/xml; charset=utf-8'];
         if ($soapVersion === '1.1') {
             $headers['SOAPAction'] = in_array($service, ['wsaa', 'padron-a5', 'padron-a13'], true)
                 ? '""'
-                : '"'.$action.'"';
+                : '"' . $action . '"';
         }
+
 
         try {
             $response = Http::withHeaders($headers)
@@ -78,7 +78,14 @@ final class SoapTransport
                 ->post($endpoint);
         } catch (\Throwable $exception) {
             throw new ArcaTransportException(
-                "Falló la conexión con ARCA ({$service}:{$operation}).",
+                sprintf(
+                    'Falló la conexión con ARCA (%s:%s). Error original: %s. Archivo: %s:%d',
+                    $service,
+                    $operation,
+                    $exception->getMessage(),
+                    $exception->getFile(),
+                    $exception->getLine()
+                ),
                 previous: $exception,
             );
         }
@@ -90,16 +97,41 @@ final class SoapTransport
             );
         }
 
-        $document = new \DOMDocument();
+        $document = new \DOMDocument;
         $previous = libxml_use_internal_errors(true);
         try {
-            if (stripos($responseXml, '<!DOCTYPE') !== false
-                || ! $document->loadXML($responseXml, LIBXML_NONET | LIBXML_NOBLANKS)) {
-                throw new ArcaTransportException("La respuesta SOAP de {$service}:{$operation} no es XML válido.");
+            $hasDoctype = stripos($responseXml, '<!DOCTYPE') !== false;
+            $isValidXml = ! $hasDoctype && $document->loadXML($responseXml, LIBXML_NONET | LIBXML_NOBLANKS);
+            if (! $isValidXml) {
+                $contentType = trim((string) $response->header('Content-Type'));
+                $contentType = $contentType !== '' ? $contentType : 'no informado';
+                $parseError = libxml_get_errors()[0] ?? null;
+                $reason = $hasDoctype
+                    ? 'La respuesta contiene un DOCTYPE no permitido.'
+                    : ($parseError instanceof \LibXMLError
+                        ? sprintf(
+                            'Error XML: %s (línea %d, columna %d).',
+                            trim($parseError->message),
+                            $parseError->line,
+                            $parseError->column,
+                        )
+                        : 'Libxml no pudo interpretar la respuesta.');
+
+                throw new ArcaTransportException(
+                    "La respuesta SOAP de {$service}:{$operation} no es XML válido"
+                        . " (HTTP {$response->status()}, Content-Type: {$contentType}). {$reason}",
+                );
             }
         } finally {
             libxml_clear_errors();
             libxml_use_internal_errors($previous);
+        }
+
+        if ($service === 'padron-a5') {
+            file_put_contents(
+                storage_path('logs/arca-padron-response.html'),
+                $responseXml
+            );
         }
 
         $xpath = new \DOMXPath($document);
@@ -123,8 +155,13 @@ final class SoapTransport
         return $this->elementToValue($bodyNode);
     }
 
-    private function buildEnvelope(string $soapVersion, string $operation, string $namespace, array $body): string
-    {
+    private function buildEnvelope(
+        string $service,
+        string $soapVersion,
+        string $operation,
+        string $namespace,
+        array $body
+    ): string {
         $soapNamespace = $soapVersion === '1.2'
             ? 'http://www.w3.org/2003/05/soap-envelope'
             : 'http://schemas.xmlsoap.org/soap/envelope/';
@@ -135,7 +172,10 @@ final class SoapTransport
         $document->appendChild($envelope);
         $bodyElement = $document->createElementNS($soapNamespace, 'soap:Body');
         $envelope->appendChild($bodyElement);
-        $operationElement = $document->createElementNS($namespace, $operation);
+        $operationName = in_array($service, ['padron-a5', 'padron-a13'], true)
+            ? 'arca:' . $operation
+            : $operation;
+        $operationElement = $document->createElementNS($namespace, $operationName);
         $bodyElement->appendChild($operationElement);
         foreach ($body as $name => $value) {
             $this->appendValue($document, $operationElement, (string) $name, $value, $namespace);
@@ -144,11 +184,17 @@ final class SoapTransport
         return $document->saveXML() ?: '';
     }
 
-    private function appendValue(\DOMDocument $document, \DOMElement $parent, string $name, mixed $value, string $namespace): void
-    {
+    private function appendValue(
+        \DOMDocument $document,
+        \DOMElement $parent,
+        string $name,
+        mixed $value,
+        string $namespace
+    ): void {
         if ($value === null) {
             return;
         }
+
         if (is_array($value) && array_is_list($value)) {
             foreach ($value as $item) {
                 $this->appendValue($document, $parent, $name, $item, $namespace);
@@ -157,17 +203,29 @@ final class SoapTransport
             return;
         }
 
-        $element = $document->createElementNS($namespace, $name);
+        // Los parámetros del método SOAP deben ir sin namespace.
+        $element = $document->createElement($name);
         $parent->appendChild($element);
+
         if (is_array($value)) {
             foreach ($value as $childName => $childValue) {
-                $this->appendValue($document, $element, (string) $childName, $childValue, $namespace);
+                $this->appendValue(
+                    $document,
+                    $element,
+                    (string) $childName,
+                    $childValue,
+                    $namespace
+                );
             }
 
             return;
         }
 
-        $element->appendChild($document->createTextNode(is_bool($value) ? ($value ? 'true' : 'false') : (string) $value));
+        $element->appendChild(
+            $document->createTextNode(
+                is_bool($value) ? ($value ? 'true' : 'false') : (string) $value
+            )
+        );
     }
 
     private function elementToValue(\DOMElement $element): array|string|null

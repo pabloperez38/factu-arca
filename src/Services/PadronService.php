@@ -12,18 +12,19 @@ final class PadronService
         private readonly array $config,
         private readonly WsaaAuthenticator $auth,
         private readonly SoapTransport $soap,
-    ) {
-    }
+    ) {}
 
     public function getTaxpayerDetails(string|int $taxId): ?array
     {
         $id = preg_replace('/\D/', '', (string) $taxId);
+
         if (! is_string($id) || ! preg_match('/^\d{11}$/', $id)) {
             throw new \InvalidArgumentException('El CUIT del Padrón debe tener 11 dígitos.');
         }
 
         try {
             $credentials = $this->auth->credentials('ws_sr_constancia_inscripcion');
+
             $response = $this->soap->execute('padron-a5', 'getPersona_v2', [
                 'token' => $credentials['token'],
                 'sign' => $credentials['sign'],
@@ -34,32 +35,80 @@ final class PadronService
             if (str_contains(mb_strtolower($exception->getMessage()), 'no existe')) {
                 return null;
             }
+
             throw $exception;
         }
 
         $persona = $this->find($response, 'personaReturn');
+
         if (! is_array($persona)) {
             return null;
         }
+
+        // ARCA puede devolver datos dentro de errorConstancia.
+        $errorConstancia = $persona['errorConstancia'] ?? null;
+
+        if (is_array($errorConstancia)) {
+            $error = $this->firstString($errorConstancia, ['error']);
+
+            $apellido = $this->firstString($errorConstancia, ['apellido']);
+            $nombre = $this->firstString($errorConstancia, ['nombre']);
+
+            $fullName = trim(($apellido ?? '') . ' ' . ($nombre ?? ''));
+
+            return [
+                'taxId' => (string) (
+                    $this->firstString($errorConstancia, ['idPersona']) ?? $id
+                ),
+                'personType' => null,
+                'name' => $fullName !== '' ? $fullName : null,
+                'address' => null,
+                'condition' => null,
+                'taxes' => [],
+                'activities' => [],
+                'errors' => $error !== null ? [$error] : [],
+                'raw' => $persona,
+            ];
+        }
+
         $general = $persona['datosGenerales'] ?? [];
+
         $taxes = $this->taxes($persona);
         $errors = $this->strings($this->find($persona, 'error'));
+
         foreach ($errors as $error) {
-            $normalized = mb_strtolower(iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $error) ?: $error);
-            if (str_contains($normalized, 'la clave solicitada no existe')
+            $normalized = mb_strtolower(
+                iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $error) ?: $error
+            );
+
+            if (
+                str_contains($normalized, 'la clave solicitada no existe')
                 || str_contains($normalized, 'no existe persona con ese id')
-                || str_contains($normalized, 'persona no encontrada')) {
+                || str_contains($normalized, 'persona no encontrada')
+            ) {
                 return null;
             }
         }
+
         $condition = $errors === [] ? $this->deriveCondition($taxes) : null;
+
         $address = $this->address($general['domicilioFiscal'] ?? null);
+
         $name = $this->firstString($general, ['razonSocial'])
-            ?? trim(($this->firstString($general, ['apellido']) ?? '').' '.($this->firstString($general, ['nombre']) ?? ''));
+            ?? trim(
+                ($this->firstString($general, ['apellido']) ?? '')
+                    . ' '
+                    . ($this->firstString($general, ['nombre']) ?? '')
+            );
 
         return [
-            'taxId' => (string) ($this->find($persona, 'idPersona') ?? $this->find($general, 'idPersona') ?? $id),
-            'personType' => $this->firstString($general, ['tipoPersona']) ?? $this->firstString($persona, ['tipoPersona']),
+            'taxId' => (string) (
+                $this->find($persona, 'idPersona')
+                ?? $this->find($general, 'idPersona')
+                ?? $id
+            ),
+            'personType' => $this->firstString($general, ['tipoPersona'])
+                ?? $this->firstString($persona, ['tipoPersona']),
             'name' => $name !== '' ? $name : null,
             'address' => $address,
             'condition' => $condition,
@@ -96,10 +145,12 @@ final class PadronService
     private function taxes(array $persona): array
     {
         $taxes = [];
-        foreach ([
-            ['general', 'datosRegimenGeneral'],
-            ['monotributo', 'datosMonotributo'],
-        ] as [$regime, $key]) {
+        foreach (
+            [
+                ['general', 'datosRegimenGeneral'],
+                ['monotributo', 'datosMonotributo'],
+            ] as [$regime, $key]
+        ) {
             $bucket = $persona[$key] ?? [];
             foreach ($this->list($bucket['impuesto'] ?? []) as $tax) {
                 if (! is_array($tax) || ! is_numeric($tax['idImpuesto'] ?? null)) {
@@ -137,11 +188,13 @@ final class PadronService
     private function activities(array $persona): array
     {
         $activities = [];
-        foreach ([
-            ['general', 'datosRegimenGeneral', 'actividad'],
-            ['monotributo', 'datosMonotributo', 'actividad'],
-            ['monotributo', 'datosMonotributo', 'actividadMonotributista'],
-        ] as [$regime, $bucketName, $activityName]) {
+        foreach (
+            [
+                ['general', 'datosRegimenGeneral', 'actividad'],
+                ['monotributo', 'datosMonotributo', 'actividad'],
+                ['monotributo', 'datosMonotributo', 'actividadMonotributista'],
+            ] as [$regime, $bucketName, $activityName]
+        ) {
             $bucket = $persona[$bucketName] ?? [];
             foreach ($this->list($bucket[$activityName] ?? []) as $activity) {
                 if (! is_array($activity)) {
@@ -156,7 +209,7 @@ final class PadronService
                     'id' => str_pad($digits, 6, '0', STR_PAD_LEFT),
                     'description' => $this->scalar($activity['descripcionActividad'] ?? null),
                     'order' => is_numeric($activity['orden'] ?? null) ? (int) $activity['orden'] : null,
-                    'since' => preg_match('/^\d{6}$/', $period) ? substr($period, 0, 4).'-'.substr($period, 4, 2) : null,
+                    'since' => preg_match('/^\d{6}$/', $period) ? substr($period, 0, 4) . '-' . substr($period, 4, 2) : null,
                     'regime' => $regime,
                 ];
             }
@@ -176,7 +229,7 @@ final class PadronService
             'postalCode' => $this->scalar($raw['codPostal'] ?? null),
             'provinceId' => is_numeric($raw['idProvincia'] ?? null) ? (int) $raw['idProvincia'] : null,
             'province' => $this->scalar($raw['descripcionProvincia'] ?? null),
-        ], static fn ($value) => $value !== null && $value !== '');
+        ], static fn($value) => $value !== null && $value !== '');
 
         return $address === [] ? null : $address;
     }
@@ -210,7 +263,7 @@ final class PadronService
 
     private function strings(mixed $value): array
     {
-        return array_values(array_filter(array_map(fn ($item) => $this->scalar($item), $this->list($value))));
+        return array_values(array_filter(array_map(fn($item) => $this->scalar($item), $this->list($value))));
     }
 
     private function firstString(array $from, array $keys): ?string
