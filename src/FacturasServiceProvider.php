@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace LaPyme\Facturas;
+namespace Pabloperez38\Facturas;
 
 use Illuminate\Support\ServiceProvider;
-use LaPyme\Facturas\Services\WsaaAuthenticator;
+use Pabloperez38\Facturas\Services\WsaaAuthenticator;
 
 final class FacturasServiceProvider extends ServiceProvider
 {
